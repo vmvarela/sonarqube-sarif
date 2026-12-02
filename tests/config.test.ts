@@ -305,6 +305,55 @@ describe("config", () => {
 
       expect(config.skipPreflight).toBe(false);
     });
+
+    it("defaults pin-to-analysis to false with no report-task-path", () => {
+      vi.mocked(core.getInput).mockImplementation((name: string) => {
+        const inputs: Record<string, string> = {
+          "sonar-host-url": "https://sonar.example.com",
+          "sonar-token": "secret-token",
+          "project-key": "my-project",
+        };
+        return inputs[name] || "";
+      });
+
+      const config = parseConfig();
+
+      expect(config.pinToAnalysis).toBe(false);
+      expect(config.reportTaskPath).toBeUndefined();
+    });
+
+    it("enables pin-to-analysis and reads report-task-path", () => {
+      vi.mocked(core.getInput).mockImplementation((name: string) => {
+        const inputs: Record<string, string> = {
+          "sonar-host-url": "https://sonar.example.com",
+          "sonar-token": "secret-token",
+          "project-key": "my-project",
+          "pin-to-analysis": "true",
+          "report-task-path": ".scannerwork/report-task.txt",
+        };
+        return inputs[name] || "";
+      });
+
+      const config = parseConfig();
+
+      expect(config.pinToAnalysis).toBe(true);
+      expect(config.reportTaskPath).toBe(".scannerwork/report-task.txt");
+    });
+
+    it("throws ConfigError when pin-to-analysis is enabled without report-task-path", () => {
+      vi.mocked(core.getInput).mockImplementation((name: string) => {
+        const inputs: Record<string, string> = {
+          "sonar-host-url": "https://sonar.example.com",
+          "sonar-token": "secret-token",
+          "project-key": "my-project",
+          "pin-to-analysis": "true",
+        };
+        return inputs[name] || "";
+      });
+
+      expect(() => parseConfig()).toThrow(ConfigError);
+      expect(() => parseConfig()).toThrow(/report-task-path is required/);
+    });
   });
 
   describe("maskSecrets", () => {
