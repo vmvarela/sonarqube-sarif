@@ -29,6 +29,8 @@ const API_ENDPOINTS = {
   ISSUES_SEARCH: "/api/issues/search",
   RULES_SHOW: "/api/rules/show",
   CE_COMPONENT: "/api/ce/component",
+  CE_TASK: "/api/ce/task",
+  PROJECT_ANALYSES: "/api/project_analyses/search",
 } as const;
 
 const TASK_STATUS = {
@@ -85,6 +87,16 @@ interface CollectedIssues {
   issues: SonarQubeSearchResponse["issues"];
   componentMap: Map<string, SonarQubeSearchResponse["components"][0]>;
   ruleMap: Map<string, SonarQubeSearchResponse["rules"][0]>;
+}
+
+interface CeTask {
+  status?: string;
+  analysisId?: string;
+}
+
+export interface LatestAnalysis {
+  key: string;
+  revision?: string;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -292,6 +304,102 @@ export class SonarQubeClient {
   }
 
   /**
+   * Wait for a specific compute-engine task and return its analysis ID.
+   *
+   * Unlike `waitForProcessing`, failures are never downgraded to warnings:
+   * pinned mode depends on knowing exactly which analysis this scan produced.
+   */
+  async waitForCeTask(ceTaskId: string): Promise<string> {
+    const { maxWaitTime, pollingInterval } = this.config;
+    const startTime = Date.now();
+    const maxWaitMs = maxWaitTime * 1000;
+    const pollMs = pollingInterval * 1000;
+
+    core.info(`Waiting for SonarQube task ${ceTaskId}...`);
+    core.info(`Timeout: ${maxWaitTime}s, Poll interval: ${pollingInterval}s`);
+
+    while (true) {
+      const task = await this.getTask(ceTaskId);
+
+      if (task.status === TASK_STATUS.SUCCESS) {
+        if (!task.analysisId) {
+          throw new SonarQubeError(
+            `Task ${ceTaskId} succeeded without an analysisId`,
+            "TASK_FAILED",
+          );
+        }
+        core.info(`✓ Task ${ceTaskId} completed (analysis ${task.analysisId})`);
+        return task.analysisId;
+      }
+
+      if (task.status === TASK_STATUS.FAILED) {
+        throw new SonarQubeError(
+          `SonarQube task ${ceTaskId} failed`,
+          "TASK_FAILED",
+        );
+      }
+
+      if (task.status === TASK_STATUS.CANCELED) {
+        throw new SonarQubeError(
+          `SonarQube task ${ceTaskId} was canceled`,
+          "TASK_FAILED",
+        );
+      }
+
+      if (Date.now() - startTime >= maxWaitMs) {
+        throw new SonarQubeError(
+          `Timed out after ${maxWaitTime}s waiting for SonarQube task ${ceTaskId}`,
+          "TASK_TIMEOUT",
+        );
+      }
+
+      core.info(
+        `Status: ${task.status ?? "UNKNOWN"} (${Math.round((Date.now() - startTime) / 1000)}s elapsed)`,
+      );
+      await sleep(pollMs);
+    }
+  }
+
+  /**
+   * Latest analysis of the project's main branch, with its commit revision.
+   * Returns undefined when the project has no analysis yet.
+   */
+  async fetchLatestAnalysis(): Promise<LatestAnalysis | undefined> {
+    try {
+      const response = await this.withRetry(
+        () =>
+          this.client.get(API_ENDPOINTS.PROJECT_ANALYSES, {
+            params: { project: this.projectKey, ps: 1 },
+          }),
+        "fetching latest analysis",
+      );
+
+      const analyses = response.data?.analyses;
+      if (!Array.isArray(analyses)) {
+        throw createValidationError(
+          "Unexpected response from /api/project_analyses/search (missing 'analyses')",
+          response.data,
+        );
+      }
+
+      const latest = analyses[0];
+      if (!isRecord(latest) || typeof latest.key !== "string") {
+        return undefined;
+      }
+
+      return {
+        key: latest.key,
+        revision:
+          typeof latest.revision === "string" ? latest.revision : undefined,
+      };
+    } catch (error) {
+      throw error instanceof SonarQubeError
+        ? error
+        : this.handleError(error, "fetching latest analysis");
+    }
+  }
+
+  /**
    * Wait for SonarQube analysis to complete
    */
   async waitForProcessing(): Promise<void> {
@@ -378,6 +486,12 @@ export class SonarQubeClient {
         "counting issues",
       );
       const normalized = normalizeIssuesResponse(response.data);
+      if (normalized.pagingTotal === undefined && this.config.pinToAnalysis) {
+        throw new SonarQubeError(
+          "SonarQube response is missing paging.total; a pinned export cannot be verified as complete",
+          "INCOMPLETE_FETCH",
+        );
+      }
       return normalized.pagingTotal ?? 0;
     } catch (error) {
       throw error instanceof SonarQubeError
@@ -403,6 +517,12 @@ export class SonarQubeClient {
 
     while (true) {
       if (page > MAX_PAGES) {
+        if (this.config.pinToAnalysis) {
+          throw new SonarQubeError(
+            `Reached maximum page limit (${MAX_PAGES}) before the window was complete`,
+            "INCOMPLETE_FETCH",
+          );
+        }
         core.warning(
           `Reached maximum page limit (${MAX_PAGES}). Some issues may be missing.`,
         );
@@ -454,6 +574,21 @@ export class SonarQubeClient {
         throw error instanceof SonarQubeError
           ? error
           : this.handleError(error, "fetching issues");
+      }
+    }
+
+    if (this.config.pinToAnalysis) {
+      if (!totalKnown) {
+        throw new SonarQubeError(
+          "SonarQube response is missing paging.total; a pinned export cannot be verified as complete",
+          "INCOMPLETE_FETCH",
+        );
+      }
+      if (allIssues.length < total) {
+        throw new SonarQubeError(
+          `Collected ${allIssues.length} of ${total} issues in a window`,
+          "INCOMPLETE_FETCH",
+        );
       }
     }
 
@@ -537,6 +672,12 @@ export class SonarQubeClient {
     depth: number,
   ): Promise<CollectedIssues> {
     if (depth >= MAX_DATE_BISECT_DEPTH) {
+      if (this.config.pinToAnalysis) {
+        throw new SonarQubeError(
+          `Date bisection reached maximum depth (${MAX_DATE_BISECT_DEPTH}) before the window was complete`,
+          "INCOMPLETE_FETCH",
+        );
+      }
       core.warning(
         `Date bisection reached maximum depth (${MAX_DATE_BISECT_DEPTH}). ` +
           `Fetching first ${SONARQUBE_MAX_RESULTS} issues from this window.`,
@@ -546,6 +687,12 @@ export class SonarQubeClient {
 
     const bounds = await this.discoverDateBounds(baseParams);
     if (!bounds) {
+      if (this.config.pinToAnalysis) {
+        throw new SonarQubeError(
+          "Could not determine issue date bounds; a pinned export cannot be verified as complete",
+          "INCOMPLETE_FETCH",
+        );
+      }
       return this.fetchIssuesWindow(baseParams);
     }
 
@@ -553,6 +700,12 @@ export class SonarQubeClient {
     const newestMs = new Date(bounds.newest).getTime();
 
     if (oldestMs >= newestMs) {
+      if (this.config.pinToAnalysis) {
+        throw new SonarQubeError(
+          "All issues in a window share the same timestamp; a pinned export cannot be verified as complete",
+          "INCOMPLETE_FETCH",
+        );
+      }
       core.warning(
         `All issues in window share the same timestamp. ` +
           `Fetching first ${SONARQUBE_MAX_RESULTS} issues.`,
@@ -726,6 +879,38 @@ export class SonarQubeClient {
         `Could not fetch details for ${failedCount}/${ruleKeys.length} rules. ` +
           `Affected rules will use basic metadata from the issues response.`,
       );
+    }
+  }
+
+  private async getTask(ceTaskId: string): Promise<CeTask> {
+    try {
+      const response = await this.withRetry(
+        () =>
+          this.client.get(API_ENDPOINTS.CE_TASK, { params: { id: ceTaskId } }),
+        `fetching task ${ceTaskId}`,
+      );
+
+      const task = response.data?.task;
+      if (!isRecord(task)) {
+        throw new SonarQubeError(
+          "Unexpected response from /api/ce/task (missing 'task')",
+          "TASK_FAILED",
+        );
+      }
+
+      return task as CeTask;
+    } catch (error) {
+      if (error instanceof SonarQubeError) {
+        if (error.statusCode === 404) {
+          throw new SonarQubeError(
+            `SonarQube task ${ceTaskId} not found`,
+            "TASK_NOT_FOUND",
+            404,
+          );
+        }
+        throw error;
+      }
+      throw this.handleError(error, `fetching task ${ceTaskId}`);
     }
   }
 
