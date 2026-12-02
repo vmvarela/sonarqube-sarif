@@ -6,6 +6,7 @@
  * main.ts is exercised, not a manual re-implementation of it.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import * as fs from "fs";
 import type { ActionConfig } from "../src/config";
 import type { SonarQubeSearchResponse } from "../src/sonarqube-types";
 
@@ -13,6 +14,7 @@ import type { SonarQubeSearchResponse } from "../src/sonarqube-types";
 
 const mockSetFailed = vi.fn();
 const mockSetOutput = vi.fn();
+const mockGetInput = vi.fn();
 const mockInfo = vi.fn();
 const mockWarning = vi.fn();
 const mockDebug = vi.fn();
@@ -24,6 +26,7 @@ vi.mock("@actions/core", () => ({
   debug: mockDebug,
   warning: mockWarning,
   error: mockError,
+  getInput: mockGetInput,
   setFailed: mockSetFailed,
   setOutput: mockSetOutput,
   setSecret: mockSetSecret,
@@ -91,6 +94,22 @@ vi.mock("../src/preflight", () => ({
   validateConfig: vi.fn().mockResolvedValue(undefined),
 }));
 
+const mockCheckPinnedRun = vi.fn();
+const mockReadReportTask = vi.fn();
+const mockResolvePinnedAnalysis = vi.fn();
+const mockVerifyPinnedIdentity = vi.fn();
+
+vi.mock("../src/pin", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/pin")>();
+  return {
+    ...actual,
+    checkPinnedRun: mockCheckPinnedRun,
+    readReportTask: mockReadReportTask,
+    resolvePinnedAnalysis: mockResolvePinnedAnalysis,
+    verifyPinnedIdentity: mockVerifyPinnedIdentity,
+  };
+});
+
 const mockCreateCheck = vi.fn();
 vi.mock("../src/github-checks", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/github-checks")>();
@@ -124,6 +143,8 @@ const baseConfig: ActionConfig = {
   includeResolved: false,
   prComment: false,
   skipPreflight: true, // Skip pre-flight in unit tests
+  pinToAnalysis: false,
+  reportTaskPath: undefined,
 };
 
 const responseWithCritical: SonarQubeSearchResponse = {
@@ -303,5 +324,251 @@ describe("main — fail-on-severity (issue #11)", () => {
     await run();
 
     expect(vi.mocked(preflight.validateConfig)).not.toHaveBeenCalled();
+  });
+});
+
+describe("main — pin-to-analysis (issue #79)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockWaitForProcessing.mockResolvedValue(undefined);
+    mockGetInput.mockReturnValue("");
+  });
+
+  const pinnedConfig = (): ActionConfig => ({
+    ...baseConfig,
+    pinToAnalysis: true,
+    reportTaskPath: ".scannerwork/report-task.txt",
+  });
+
+  it("runs the pinned flow and reports export-status ok", async () => {
+    mockParseConfig.mockReturnValue(pinnedConfig());
+    mockReadReportTask.mockReturnValue({ ceTaskId: "task-1" });
+    mockResolvePinnedAnalysis.mockResolvedValue({
+      analysisId: "analysis-1",
+      revision: "abc123",
+    });
+    mockVerifyPinnedIdentity.mockResolvedValue(undefined);
+    mockFetchAllIssues.mockResolvedValue(responseWithCritical);
+
+    const { run } = await import("../src/main");
+    await run();
+
+    expect(mockCheckPinnedRun).toHaveBeenCalledTimes(1);
+    expect(mockResolvePinnedAnalysis).toHaveBeenCalledTimes(1);
+    expect(mockWaitForProcessing).not.toHaveBeenCalled();
+    expect(mockVerifyPinnedIdentity).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      { analysisId: "analysis-1", revision: "abc123" },
+    );
+    expect(mockSetOutput).toHaveBeenCalledWith("export-status", "ok");
+    expect(mockSetFailed).not.toHaveBeenCalled();
+  });
+
+  it("fails without writing SARIF when the analysis was superseded", async () => {
+    mockParseConfig.mockReturnValue(pinnedConfig());
+    mockReadReportTask.mockReturnValue({ ceTaskId: "task-1" });
+    const pin = await import("../src/pin");
+    mockResolvePinnedAnalysis.mockRejectedValue(
+      new pin.PinError("stale-analysis", "superseded"),
+    );
+    mockGetInput.mockReturnValue("true");
+
+    const { run } = await import("../src/main");
+    await run();
+
+    expect(mockSetOutput).toHaveBeenCalledWith(
+      "export-status",
+      "stale-analysis",
+    );
+    expect(mockSetFailed).toHaveBeenCalledWith("superseded");
+    expect(fs.writeFileSync).not.toHaveBeenCalled();
+
+    const githubChecks = await import("../src/github-checks");
+    expect(vi.mocked(githubChecks.createCheckRun)).not.toHaveBeenCalled();
+    const prComment = await import("../src/pr-comment");
+    expect(vi.mocked(prComment.writePrComment)).not.toHaveBeenCalled();
+  });
+
+  it("maps an incomplete pinned fetch to incomplete-fetch", async () => {
+    mockParseConfig.mockReturnValue(pinnedConfig());
+    mockReadReportTask.mockReturnValue({ ceTaskId: "task-1" });
+    mockResolvePinnedAnalysis.mockResolvedValue({
+      analysisId: "analysis-1",
+      revision: "abc123",
+    });
+    const { SonarQubeError } = await import("../src/errors");
+    mockFetchAllIssues.mockRejectedValue(
+      new SonarQubeError("short window", "INCOMPLETE_FETCH"),
+    );
+    mockGetInput.mockReturnValue("true");
+
+    const { run } = await import("../src/main");
+    await run();
+
+    expect(mockSetOutput).toHaveBeenCalledWith(
+      "export-status",
+      "incomplete-fetch",
+    );
+    expect(mockSetFailed).toHaveBeenCalled();
+    expect(fs.writeFileSync).not.toHaveBeenCalled();
+  });
+
+  it("maps a pinned config error to invalid-metadata", async () => {
+    const { ConfigError } = await import("../src/config");
+    mockParseConfig.mockImplementation(() => {
+      throw new ConfigError("report-task-path is required", "report-task-path");
+    });
+    mockGetInput.mockReturnValue("true");
+
+    const { run } = await import("../src/main");
+    await run();
+
+    expect(mockSetOutput).toHaveBeenCalledWith(
+      "export-status",
+      "invalid-metadata",
+    );
+    expect(mockSetFailed).toHaveBeenCalledWith("report-task-path is required");
+  });
+
+  it("keeps legacy behavior when pin-to-analysis is off", async () => {
+    mockParseConfig.mockReturnValue({ ...baseConfig });
+    mockFetchAllIssues.mockResolvedValue(responseWithCritical);
+    mockGetInput.mockReturnValue("false");
+
+    const { run } = await import("../src/main");
+    await run();
+
+    expect(mockCheckPinnedRun).not.toHaveBeenCalled();
+    expect(mockReadReportTask).not.toHaveBeenCalled();
+    expect(mockResolvePinnedAnalysis).not.toHaveBeenCalled();
+    expect(mockVerifyPinnedIdentity).not.toHaveBeenCalled();
+    expect(mockSetOutput).toHaveBeenCalledWith("export-status", "ok");
+    expect(mockSetFailed).not.toHaveBeenCalled();
+  });
+
+  it("still exports when min-severity filters a complete fetch", async () => {
+    mockParseConfig.mockReturnValue({
+      ...pinnedConfig(),
+      minSeverity: "MAJOR",
+    });
+    mockReadReportTask.mockReturnValue({ ceTaskId: "task-1" });
+    mockResolvePinnedAnalysis.mockResolvedValue({
+      analysisId: "analysis-1",
+      revision: "abc123",
+    });
+    mockVerifyPinnedIdentity.mockResolvedValue(undefined);
+    mockFetchAllIssues.mockResolvedValue({
+      ...responseWithCritical,
+      total: 2,
+      issues: [
+        responseWithCritical.issues[0],
+        {
+          ...responseWithCritical.issues[0],
+          key: "issue-2",
+          severity: "MINOR",
+          message: "Minor issue",
+        },
+      ],
+      paging: { pageIndex: 1, pageSize: 100, total: 2 },
+    });
+
+    const { run } = await import("../src/main");
+    await run();
+
+    expect(mockSetOutput).toHaveBeenCalledWith("export-status", "ok");
+    expect(mockSetOutput).toHaveBeenCalledWith("issues-count", 1);
+    expect(mockSetFailed).not.toHaveBeenCalled();
+  });
+
+  it("rejects before preflight so no API call happens first", async () => {
+    mockParseConfig.mockReturnValue({
+      ...pinnedConfig(),
+      skipPreflight: false,
+    });
+    mockReadReportTask.mockReturnValue({ ceTaskId: "task-1" });
+    mockResolvePinnedAnalysis.mockResolvedValue({
+      analysisId: "analysis-1",
+      revision: "abc123",
+    });
+    mockVerifyPinnedIdentity.mockResolvedValue(undefined);
+    mockFetchAllIssues.mockResolvedValue(responseEmpty);
+
+    const preflight = await import("../src/preflight");
+    const { run } = await import("../src/main");
+    await run();
+
+    const pinOrder = mockCheckPinnedRun.mock.invocationCallOrder[0];
+    const readOrder = mockReadReportTask.mock.invocationCallOrder[0];
+    const preflightOrder = vi.mocked(preflight.validateConfig).mock
+      .invocationCallOrder[0];
+
+    expect(pinOrder).toBeLessThan(preflightOrder);
+    expect(readOrder).toBeLessThan(preflightOrder);
+  });
+
+  it("verifies identity after the fetch and reports ok only after writing", async () => {
+    mockParseConfig.mockReturnValue(pinnedConfig());
+    mockReadReportTask.mockReturnValue({ ceTaskId: "task-1" });
+    mockResolvePinnedAnalysis.mockResolvedValue({
+      analysisId: "analysis-1",
+      revision: "abc123",
+    });
+    mockVerifyPinnedIdentity.mockResolvedValue(undefined);
+    mockFetchAllIssues.mockResolvedValue(responseWithCritical);
+
+    const { run } = await import("../src/main");
+    await run();
+
+    const fetchOrder = mockFetchAllIssues.mock.invocationCallOrder[0];
+    const verifyOrder = mockVerifyPinnedIdentity.mock.invocationCallOrder[0];
+    const writeOrder = vi.mocked(fs.writeFileSync).mock.invocationCallOrder[0];
+    const okIndex = mockSetOutput.mock.calls.findIndex(
+      ([name]) => name === "export-status",
+    );
+    const okOrder = mockSetOutput.mock.invocationCallOrder[okIndex];
+
+    expect(fetchOrder).toBeLessThan(verifyOrder);
+    expect(verifyOrder).toBeLessThan(writeOrder);
+    expect(writeOrder).toBeLessThan(okOrder);
+  });
+
+  it("maps a 403 during the fetch to permission-denied", async () => {
+    mockParseConfig.mockReturnValue(pinnedConfig());
+    mockReadReportTask.mockReturnValue({ ceTaskId: "task-1" });
+    mockResolvePinnedAnalysis.mockResolvedValue({
+      analysisId: "analysis-1",
+      revision: "abc123",
+    });
+    const { SonarQubeError } = await import("../src/errors");
+    mockFetchAllIssues.mockRejectedValue(
+      new SonarQubeError("denied", "PERMISSION_DENIED", 403),
+    );
+    mockGetInput.mockReturnValue("true");
+
+    const { run } = await import("../src/main");
+    await run();
+
+    expect(mockSetOutput).toHaveBeenCalledWith(
+      "export-status",
+      "permission-denied",
+    );
+  });
+
+  it("does not label unrelated config errors as invalid-metadata", async () => {
+    const { ConfigError } = await import("../src/config");
+    mockParseConfig.mockImplementation(() => {
+      throw new ConfigError("max-wait-time must be positive", "max-wait-time");
+    });
+    mockGetInput.mockReturnValue("true");
+
+    const { run } = await import("../src/main");
+    await run();
+
+    expect(mockSetOutput).not.toHaveBeenCalledWith(
+      "export-status",
+      "invalid-metadata",
+    );
+    expect(mockSetFailed).toHaveBeenCalled();
   });
 });
