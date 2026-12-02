@@ -106,6 +106,8 @@ These are the knobs most teams end up using:
 | `include-resolved`    | `false`             | Include resolved issues in the SARIF output.                     |
 | `output-file`         | `sonarqube.sarif`   | Write the SARIF file somewhere else.                             |
 | `skip-preflight`      | `false`             | Disable startup validation for offline or air-gapped setups.     |
+| `pin-to-analysis`     | `false`             | Only export findings from this workflow's own scan.              |
+| `report-task-path`    | —                   | Path to `report-task.txt`; required by `pin-to-analysis`.        |
 
 > **Note on `processing-delay`:** the delay is applied in both modes — as a standalone wait when `wait-for-processing: false`, and also at the start of the polling loop when `wait-for-processing: true`. This lets you insert a fixed warm-up period even when polling is enabled.
 
@@ -128,6 +130,50 @@ These are the knobs most teams end up using:
 | `fail-on-severity`    | unset             | Fails the Check Run when issues at or above the threshold exist.                                                                     |
 | `github-token`        | `github.token`    | Used for Check Runs, PR comments, and PR file lookup.                                                                                |
 | `skip-preflight`      | `false`           | Skip startup checks (URL reachability, token, project key).                                                                          |
+| `pin-to-analysis`     | `false`           | Wait for this scan's exact task and verify it is still the latest analysis before exporting. See below.                              |
+| `report-task-path`    | —                 | Required when `pin-to-analysis: true`. No default; see below.                                                                        |
+
+## Pinning the export to your own scan
+
+By default the action exports whichever findings are current when it fetches. If another analysis lands in between, the SARIF attached to your commit can describe someone else's scan.
+
+Set `pin-to-analysis: true` on default-branch runs to tie the export to the task this scan submitted:
+
+```yaml
+- name: SonarQube scan
+  run: sonar-scanner
+- uses: vmvarela/sonarqube-sarif@v1
+  id: export
+  with:
+    sonar-host-url: ${{ secrets.SONAR_HOST_URL }}
+    sonar-token: ${{ secrets.SONAR_TOKEN }}
+    pin-to-analysis: true
+    report-task-path: .scannerwork/report-task.txt
+- uses: github/codeql-action/upload-sarif@v3
+  if: steps.export.outputs.export-status == 'ok'
+  with:
+    sarif_file: ${{ steps.export.outputs.sarif-file }}
+```
+
+Pinned mode waits for the task's `analysisId`, then requires it to match the project's latest analysis and that analysis' revision to match `GITHUB_SHA` and the checked-out `HEAD`. It reuses `max-wait-time` and `polling-interval` for the task poll, and the export step must run in the repository root so the action can read the checked-out `HEAD`. It rejects, without writing SARIF or creating check runs and PR comments, when:
+
+| `export-status`                 | Meaning                                                                              |
+| ------------------------------- | ------------------------------------------------------------------------------------ |
+| `not-default-branch`            | The run is not a push to the default branch (PRs and tags included).                 |
+| `invalid-metadata`              | `report-task.txt` is unreadable, incomplete, or names another project/server.        |
+| `branch-override-not-supported` | `pin-to-analysis` queries the main branch, so it does not accept the `branch` input. |
+| `permission-denied`             | The token lacks Execute Analysis or Browse.                                          |
+| `task-failed`                   | The task failed, was canceled, timed out, or is unknown to SonarQube.                |
+| `no-analysis`                   | The project has no analysis yet.                                                     |
+| `stale-analysis`                | A newer analysis of the project superseded this scan.                                |
+| `revision-mismatch`             | The analysis has no revision, or it differs from the workflow commit.                |
+| `incomplete-fetch`              | The export could not fetch every issue window completely.                            |
+
+`report-task.txt` has no default because its location is build-tool specific (`.scannerwork`, `build/sonar`, `target/sonar`). The scan and the export must run in the same job, or pass the file from the scan job as an artifact.
+
+Pinned mode is a best-effort identity check, not a snapshot: SonarQube's issue index is live, so manual issue edits made while the export runs are not detected. Do not run concurrent scans of the same project while exporting.
+
+Pinned mode requires **Browse** and **Execute Analysis** on the SonarQube project, and GitHub's default branch name must match the SonarQube project's main branch.
 
 ## Real examples
 
@@ -187,19 +233,20 @@ For air-gapped setups or environments where the SonarQube host is not reachable 
 
 The action always emits the SARIF path plus counts you can reuse in later workflow steps.
 
-| Output                                                                            | Meaning                                         |
-| --------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `sarif-file`                                                                      | Path to the generated SARIF file                |
-| `issues-count`                                                                    | Total issues after filtering                    |
-| `rules-count`                                                                     | Unique rules represented in the result          |
-| `components-count`                                                                | Files/components referenced by remaining issues |
-| `blocker-count` / `critical-count` / `major-count` / `minor-count` / `info-count` | Severity counts                                 |
-| `bugs-count` / `vulnerabilities-count` / `code-smells-count` / `hotspots-count`   | Type counts                                     |
-| `api-request-count` / `api-error-count` / `api-retry-count`                       | HTTP request metrics                            |
-| `pages-fetched`                                                                   | Pagination pages retrieved from SonarQube       |
-| `rule-fetch-success-rate`                                                         | Percentage of rule details successfully fetched |
-| `sarif-file-size-bytes`                                                           | Size of the generated SARIF file in bytes       |
-| `processing-time-ms`                                                              | Total action duration in milliseconds           |
+| Output                                                                            | Meaning                                                                                       |
+| --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `sarif-file`                                                                      | Path to the generated SARIF file                                                              |
+| `issues-count`                                                                    | Total issues after filtering                                                                  |
+| `rules-count`                                                                     | Unique rules represented in the result                                                        |
+| `components-count`                                                                | Files/components referenced by remaining issues                                               |
+| `blocker-count` / `critical-count` / `major-count` / `minor-count` / `info-count` | Severity counts                                                                               |
+| `bugs-count` / `vulnerabilities-count` / `code-smells-count` / `hotspots-count`   | Type counts                                                                                   |
+| `api-request-count` / `api-error-count` / `api-retry-count`                       | HTTP request metrics                                                                          |
+| `pages-fetched`                                                                   | Pagination pages retrieved from SonarQube                                                     |
+| `rule-fetch-success-rate`                                                         | Percentage of rule details successfully fetched                                               |
+| `sarif-file-size-bytes`                                                           | Size of the generated SARIF file in bytes                                                     |
+| `processing-time-ms`                                                              | Total action duration in milliseconds                                                         |
+| `export-status`                                                                   | `ok` after the SARIF is written; otherwise the pinned-mode rejection reason, when one applies |
 
 This is a typical follow-up step:
 
@@ -221,7 +268,7 @@ permissions:
   pull-requests: write
 ```
 
-On the SonarQube side, **Browse** is required. **Execute Analysis** is only needed if you want polling via `wait-for-processing: true`.
+On the SonarQube side, **Browse** is required. **Execute Analysis** is needed for polling via `wait-for-processing: true` and for `pin-to-analysis: true`.
 
 ## Limitations
 
