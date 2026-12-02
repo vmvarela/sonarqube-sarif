@@ -34,6 +34,14 @@ export class SonarQubeError extends Error {
         return "The SonarQube server returned an unexpected response. Check server logs.";
       case "TIMEOUT":
         return "Analysis is taking longer than expected. Try increasing max-wait-time.";
+      case "INCOMPLETE_FETCH":
+        return "The export must be complete in pinned mode. Retry; if it persists, check the page and date-bisection limits in the logs.";
+      case "TASK_FAILED":
+        return "The SonarQube task failed or was canceled. Check the analysis logs in SonarQube and retry.";
+      case "TASK_TIMEOUT":
+        return "The exact analysis task did not finish in time. Increase max-wait-time or check the SonarQube compute engine queue.";
+      case "TASK_NOT_FOUND":
+        return "The task ID from report-task.txt is unknown to SonarQube. Ensure the file comes from the scan in this run.";
       default:
         return "Check the SonarQube server logs for more details.";
     }

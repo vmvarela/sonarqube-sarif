@@ -24,6 +24,8 @@ export interface ActionConfig {
   failOnSeverity?: SeverityLevel;
   githubToken?: string;
   skipPreflight: boolean;
+  pinToAnalysis: boolean;
+  reportTaskPath?: string;
 }
 
 export type SeverityLevel = "INFO" | "MINOR" | "MAJOR" | "CRITICAL" | "BLOCKER";
@@ -143,6 +145,16 @@ export function parseConfig(): ActionConfig {
       ? failOnSeverityInput
       : undefined;
 
+  const pinToAnalysis = core.getInput("pin-to-analysis") === "true";
+  const reportTaskPath = emptyToUndefined(core.getInput("report-task-path"));
+
+  if (pinToAnalysis && !reportTaskPath) {
+    throw new ConfigError(
+      "report-task-path is required when pin-to-analysis is enabled",
+      "report-task-path",
+    );
+  }
+
   return {
     sonarHostUrl: sonarHostUrl.replace(/\/$/, ""), // Remove trailing slash
     sonarToken,
@@ -167,6 +179,8 @@ export function parseConfig(): ActionConfig {
       process.env.GITHUB_TOKEN ??
       undefined,
     skipPreflight: core.getInput("skip-preflight") === "true",
+    pinToAnalysis,
+    reportTaskPath,
   };
 }
 

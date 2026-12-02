@@ -91,6 +91,8 @@ describe("SonarQubeClient", () => {
     failOnSeverity: undefined,
     githubToken: undefined,
     skipPreflight: false,
+    pinToAnalysis: false,
+    reportTaskPath: undefined,
   };
 
   type TestIssue = {
@@ -1834,6 +1836,245 @@ describe("SonarQubeClient", () => {
       const metrics = client.getMetrics();
 
       expect(metrics.ruleFetchSuccessRate).toBe(50);
+    });
+  });
+
+  describe("pinned analysis", () => {
+    const pinnedConfig = { ...mockConfig, pinToAnalysis: true };
+
+    const routeGet = (
+      handler: (url: string, params: Record<string, unknown>) => unknown,
+    ) =>
+      axiosMocks.get.mockImplementation(
+        async (url: string, config?: MockRequestConfig) =>
+          handler(url, config?.params ?? {}),
+      );
+
+    it("waitForCeTask returns the analysisId of a successful task", async () => {
+      axiosMocks.get.mockResolvedValueOnce({
+        data: { task: { status: "SUCCESS", analysisId: "analysis-1" } },
+      });
+
+      const client = new SonarQubeClient(pinnedConfig);
+      await expect(client.waitForCeTask("task-1")).resolves.toBe("analysis-1");
+    });
+
+    it("waitForCeTask rejects a failed task", async () => {
+      axiosMocks.get.mockResolvedValueOnce({
+        data: { task: { status: "FAILED" } },
+      });
+
+      const client = new SonarQubeClient(pinnedConfig);
+      await expect(client.waitForCeTask("task-1")).rejects.toMatchObject({
+        code: "TASK_FAILED",
+      });
+    });
+
+    it("waitForCeTask maps 404 to TASK_NOT_FOUND", async () => {
+      axiosMocks.get.mockRejectedValueOnce(
+        new SonarQubeError("Not found", "PROJECT_NOT_FOUND", 404),
+      );
+
+      const client = new SonarQubeClient(pinnedConfig);
+      await expect(client.waitForCeTask("task-1")).rejects.toMatchObject({
+        code: "TASK_NOT_FOUND",
+      });
+    });
+
+    it("waitForCeTask times out when the task never completes", async () => {
+      axiosMocks.get.mockResolvedValue({
+        data: { task: { status: "PENDING" } },
+      });
+
+      const client = new SonarQubeClient({
+        ...pinnedConfig,
+        maxWaitTime: 30,
+        pollingInterval: 10,
+      });
+      const assertion = expect(
+        client.waitForCeTask("task-1"),
+      ).rejects.toMatchObject({
+        code: "TASK_TIMEOUT",
+      });
+
+      await vi.advanceTimersByTimeAsync(35000);
+      await assertion;
+    });
+
+    it("fetchLatestAnalysis returns the newest analysis and its revision", async () => {
+      axiosMocks.get.mockResolvedValueOnce({
+        data: { analyses: [{ key: "analysis-1", revision: "abc123" }] },
+      });
+
+      const client = new SonarQubeClient(pinnedConfig);
+      await expect(client.fetchLatestAnalysis()).resolves.toEqual({
+        key: "analysis-1",
+        revision: "abc123",
+      });
+      expect(axiosMocks.get).toHaveBeenCalledWith(
+        "/api/project_analyses/search",
+        { params: { project: "my-project", ps: 1 } },
+      );
+    });
+
+    it("fetchLatestAnalysis returns undefined when the project has no analysis", async () => {
+      axiosMocks.get.mockResolvedValueOnce({ data: { analyses: [] } });
+
+      const client = new SonarQubeClient(pinnedConfig);
+      await expect(client.fetchLatestAnalysis()).resolves.toBeUndefined();
+    });
+
+    it("rejects a pinned fetch when paging.total is missing", async () => {
+      axiosMocks.get.mockResolvedValueOnce(makeCountResponse(undefined));
+
+      const client = new SonarQubeClient(pinnedConfig);
+      await expect(client.fetchAllIssues()).rejects.toMatchObject({
+        code: "INCOMPLETE_FETCH",
+      });
+    });
+
+    it("rejects a pinned fetch that hits the page cap before completion", async () => {
+      axiosMocks.get.mockResolvedValueOnce(makeCountResponse(10000));
+      axiosMocks.get.mockImplementation(async () =>
+        makeIssuesResponse({ issues: [makeIssue(1)], total: 1 }),
+      );
+
+      const client = new SonarQubeClient(pinnedConfig);
+      await expect(client.fetchAllIssues()).rejects.toMatchObject({
+        code: "INCOMPLETE_FETCH",
+        message: expect.stringContaining("maximum page limit"),
+      });
+    });
+
+    it("rejects a pinned fetch when date bounds cannot be determined", async () => {
+      routeGet((url, params) => {
+        if (url === "/api/rules/show") return { data: { rule: makeRule() } };
+        if (params.s === "CREATION_DATE") {
+          return {
+            data: {
+              paging: { total: 0 },
+              issues: [],
+              components: [],
+              rules: [],
+            },
+          };
+        }
+        const total =
+          params.types === undefined || params.types === "BUG" ? 10001 : 0;
+        return {
+          data: { paging: { total }, issues: [], components: [], rules: [] },
+        };
+      });
+
+      const client = new SonarQubeClient(pinnedConfig);
+      await expect(client.fetchAllIssues()).rejects.toMatchObject({
+        code: "INCOMPLETE_FETCH",
+      });
+    });
+
+    it("rejects a pinned fetch when a window shares one timestamp", async () => {
+      routeGet((url, params) => {
+        if (params.s === "CREATION_DATE") {
+          return {
+            data: {
+              paging: { total: 1 },
+              issues: [{ creationDate: "2024-01-01T00:00:00+0000" }],
+              components: [],
+              rules: [],
+            },
+          };
+        }
+        const total =
+          params.types === undefined || params.types === "BUG" ? 10001 : 0;
+        return {
+          data: { paging: { total }, issues: [], components: [], rules: [] },
+        };
+      });
+
+      const client = new SonarQubeClient(pinnedConfig);
+      await expect(client.fetchAllIssues()).rejects.toMatchObject({
+        code: "INCOMPLETE_FETCH",
+      });
+    });
+
+    it("accepts an inclusive date-split duplicate when both windows are complete", async () => {
+      const duplicate = makeIssue("dup", { rule: "ts:S1234" });
+      const oldest = "2024-01-01T00:00:00+0000";
+      const newest = "2024-01-02T00:00:00+0000";
+
+      routeGet((url, params) => {
+        if (url === "/api/rules/show") {
+          return { data: { rule: makeRule() } };
+        }
+        if (params.s === "CREATION_DATE") {
+          return {
+            data: {
+              paging: { total: 1 },
+              issues: [
+                {
+                  creationDate: params.asc === "true" ? oldest : newest,
+                },
+              ],
+              components: [],
+              rules: [],
+            },
+          };
+        }
+        if (
+          params.createdBefore !== undefined ||
+          params.createdAfter !== undefined
+        ) {
+          return {
+            data: {
+              paging: { total: 1 },
+              issues: [duplicate],
+              components: [makeComponent()],
+              rules: [],
+            },
+          };
+        }
+        const total =
+          params.types === undefined || params.types === "BUG" ? 10001 : 0;
+        return {
+          data: { paging: { total }, issues: [], components: [], rules: [] },
+        };
+      });
+
+      const client = new SonarQubeClient(pinnedConfig);
+      const result = await client.fetchAllIssues();
+
+      expect(result.issues.map((issue) => issue.key)).toEqual(["issue-dup"]);
+    });
+
+    it("waitForCeTask rejects a canceled task", async () => {
+      axiosMocks.get.mockResolvedValueOnce({
+        data: { task: { status: "CANCELED" } },
+      });
+
+      const client = new SonarQubeClient(pinnedConfig);
+      await expect(client.waitForCeTask("task-1")).rejects.toMatchObject({
+        code: "TASK_FAILED",
+      });
+    });
+
+    it("waitForCeTask rejects a successful task without analysisId", async () => {
+      axiosMocks.get.mockResolvedValueOnce({
+        data: { task: { status: "SUCCESS" } },
+      });
+
+      const client = new SonarQubeClient(pinnedConfig);
+      await expect(client.waitForCeTask("task-1")).rejects.toMatchObject({
+        code: "TASK_FAILED",
+      });
+    });
+
+    it("fetchLatestAnalysis rejects a malformed response", async () => {
+      axiosMocks.get.mockResolvedValueOnce({ data: {} });
+
+      const client = new SonarQubeClient(pinnedConfig);
+      await expect(client.fetchLatestAnalysis()).rejects.toMatchObject({
+        code: "INVALID_RESPONSE",
+      });
     });
   });
 });

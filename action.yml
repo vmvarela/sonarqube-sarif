@@ -21,7 +21,7 @@ inputs:
     required: false
     default: "sonarqube.sarif"
   branch:
-    description: "Branch to analyze (optional, defaults to main branch)"
+    description: "Branch to analyze (optional, defaults to main branch). Not supported with pin-to-analysis."
     required: false
   wait-for-processing:
     description: "Wait for SonarQube analysis to complete before fetching issues"
@@ -62,8 +62,17 @@ inputs:
     description: "Skip pre-flight validation checks (connectivity, token, project key). Use for offline/air-gapped setups."
     required: false
     default: "false"
+  pin-to-analysis:
+    description: "Only export findings that belong to this workflow's own analysis. Requires report-task-path and a default-branch run."
+    required: false
+    default: "false"
+  report-task-path:
+    description: "Path to the scanner's report-task.txt produced by this run (required when pin-to-analysis is enabled). No default."
+    required: false
 
 outputs:
+  export-status:
+    description: "ok when the export succeeded; in pin-to-analysis mode, the rejection reason otherwise (not-default-branch, invalid-metadata, branch-override-not-supported, permission-denied, task-failed, no-analysis, stale-analysis, revision-mismatch, incomplete-fetch)"
   sarif-file:
     description: "Path to the generated SARIF file"
   issues-count:
