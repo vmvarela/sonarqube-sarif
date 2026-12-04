@@ -87,6 +87,7 @@ describe("SonarQubeClient", () => {
     processingDelay: 0,
     minSeverity: "INFO",
     includeResolved: false,
+    includeHotspots: false,
     prComment: false,
     failOnSeverity: undefined,
     githubToken: undefined,
@@ -217,6 +218,86 @@ describe("SonarQubeClient", () => {
     axiosMocks.get.mock.calls
       .filter(([url]) => url === "/api/issues/search")
       .map(([, requestConfig]) => (requestConfig ?? {}) as MockRequestConfig);
+
+  type TestHotspot = {
+    key: string;
+    component: string;
+    project: string;
+    securityCategory?: string;
+    vulnerabilityProbability: "HIGH" | "MEDIUM" | "LOW";
+    ruleKey?: string;
+    status: "TO_REVIEW" | "REVIEWED";
+    resolution?: string;
+    line?: number;
+    textRange?: {
+      startLine: number;
+      endLine: number;
+      startOffset: number;
+      endOffset: number;
+    };
+    message: string;
+    flows?: unknown[];
+  };
+
+  const makeHotspot = (
+    id: number | string,
+    overrides: Partial<TestHotspot> = {},
+  ): TestHotspot => ({
+    key: `hotspot-${id}`,
+    component: "project:src/auth.ts",
+    project: "project",
+    securityCategory: "auth",
+    vulnerabilityProbability: "MEDIUM",
+    ruleKey: "typescript:S2068",
+    status: "TO_REVIEW",
+    message: `Hotspot ${id}`,
+    line: 10,
+    ...overrides,
+  });
+
+  const makeHotspotsResponse = ({
+    hotspots,
+    total,
+    components = [
+      {
+        key: "project:src/auth.ts",
+        name: "auth.ts",
+        path: "src/auth.ts",
+        qualifier: "FIL",
+      },
+    ],
+    includeTotal = true,
+  }: {
+    hotspots: TestHotspot[];
+    total?: number;
+    components?: TestComponent[];
+    includeTotal?: boolean;
+  }) => ({
+    data: {
+      paging:
+        includeTotal && total !== undefined
+          ? { pageIndex: 1, pageSize: 500, total }
+          : {},
+      hotspots,
+      components,
+    },
+  });
+
+  const getHotspotSearchCalls = (): MockRequestConfig[] =>
+    axiosMocks.get.mock.calls
+      .filter(([url]) => url === "/api/hotspots/search")
+      .map(([, requestConfig]) => (requestConfig ?? {}) as MockRequestConfig);
+
+  const makeHotspotRuleDetailResponse = (key: string) =>
+    makeRuleDetailResponse({
+      key,
+      name: `Rule ${key}`,
+      status: "READY",
+      type: "SECURITY_HOTSPOT",
+      // /api/rules/show reports hotspot rules as INFO; the action must
+      // overwrite this with the vulnerabilityProbability-derived severity.
+      severity: "INFO",
+    });
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1227,6 +1308,271 @@ describe("SonarQubeClient", () => {
           "All issues in window share the same timestamp",
         ),
       );
+    });
+  });
+
+  describe("fetchHotspots", () => {
+    const pinnedHotspotConfig: ActionConfig = {
+      ...mockConfig,
+      pinToAnalysis: true,
+      reportTaskPath: ".scannerwork/report-task.txt",
+    };
+
+    it("normalizes hotspots and maps vulnerabilityProbability to severity", async () => {
+      axiosMocks.get.mockResolvedValueOnce(
+        makeHotspotsResponse({
+          total: 3,
+          hotspots: [
+            makeHotspot("high", {
+              vulnerabilityProbability: "HIGH",
+              ruleKey: "java:S2068",
+            }),
+            makeHotspot("medium", {
+              vulnerabilityProbability: "MEDIUM",
+              ruleKey: "java:S2255",
+            }),
+            makeHotspot("low", {
+              vulnerabilityProbability: "LOW",
+              ruleKey: "java:S3343",
+            }),
+          ],
+        }),
+      );
+      for (const key of ["java:S2068", "java:S2255", "java:S3343"]) {
+        axiosMocks.get.mockResolvedValueOnce(makeHotspotRuleDetailResponse(key));
+      }
+
+      const client = new SonarQubeClient(mockConfig);
+      const result = await client.fetchHotspots();
+
+      expect(result.issues.map((i) => i.severity)).toEqual([
+        "CRITICAL",
+        "MAJOR",
+        "MINOR",
+      ]);
+      expect(result.issues.map((i) => i.type)).toEqual([
+        "SECURITY_HOTSPOT",
+        "SECURITY_HOTSPOT",
+        "SECURITY_HOTSPOT",
+      ]);
+      expect(result.issues.map((i) => i.rule)).toEqual([
+        "java:S2068",
+        "java:S2255",
+        "java:S3343",
+      ]);
+      expect(result.issues[0]).toMatchObject({
+        key: "hotspot-high",
+        status: "TO_REVIEW",
+        component: "project:src/auth.ts",
+        project: "project",
+        line: 10,
+        message: "Hotspot high",
+      });
+      expect(result.components).toHaveLength(1);
+
+      // Rule severity is overwritten with the probability-derived severity so
+      // the SARIF security-severity does not fall back to 0.0 (INFO).
+      expect(result.rules.map((r) => r.severity)).toEqual([
+        "CRITICAL",
+        "MAJOR",
+        "MINOR",
+      ]);
+
+      const calls = getHotspotSearchCalls();
+      expect(calls).toHaveLength(1);
+      expect(calls[0].params).toMatchObject({
+        project: "my-project",
+        projectKey: "my-project",
+        ps: 500,
+        p: 1,
+        status: "TO_REVIEW",
+      });
+      expect(calls[0].params).not.toHaveProperty("analysisId");
+      expect(calls[0].params).not.toHaveProperty("componentKeys");
+    });
+
+    it("paginates until paging.total and deduplicates hotspots by key", async () => {
+      axiosMocks.get.mockResolvedValueOnce(
+        makeHotspotsResponse({
+          total: 3,
+          hotspots: [makeHotspot("a"), makeHotspot("b")],
+        }),
+      );
+      axiosMocks.get.mockResolvedValueOnce(
+        makeHotspotsResponse({
+          total: 3,
+          hotspots: [
+            makeHotspot("b", { message: "Duplicate across pages" }),
+            makeHotspot("c"),
+          ],
+        }),
+      );
+      axiosMocks.get.mockResolvedValueOnce(
+        makeHotspotRuleDetailResponse("typescript:S2068"),
+      );
+
+      const client = new SonarQubeClient(mockConfig);
+      const result = await client.fetchHotspots();
+
+      expect(getHotspotSearchCalls()).toHaveLength(2);
+      expect(result.issues.map((i) => i.key)).toEqual([
+        "hotspot-a",
+        "hotspot-b",
+        "hotspot-c",
+      ]);
+      expect(result.issues[1].message).toBe("Hotspot b"); // first wins
+      expect(core.info).toHaveBeenCalledWith(
+        expect.stringContaining("Deduplicated 1 duplicate"),
+      );
+    });
+
+    it("sends status=TO_REVIEW when include-resolved is false", async () => {
+      axiosMocks.get.mockResolvedValueOnce(
+        makeHotspotsResponse({ total: 0, hotspots: [] }),
+      );
+
+      const client = new SonarQubeClient({
+        ...mockConfig,
+        branch: "feature-x",
+      });
+      await client.fetchHotspots();
+
+      const calls = getHotspotSearchCalls();
+      expect(calls).toHaveLength(1);
+      expect(calls[0].params).toMatchObject({
+        status: "TO_REVIEW",
+        branch: "feature-x",
+        project: "my-project",
+        projectKey: "my-project",
+      });
+    });
+
+    it("omits status when include-resolved is true", async () => {
+      axiosMocks.get.mockResolvedValueOnce(
+        makeHotspotsResponse({ total: 0, hotspots: [] }),
+      );
+
+      const client = new SonarQubeClient({
+        ...mockConfig,
+        includeResolved: true,
+      });
+      await client.fetchHotspots();
+
+      const calls = getHotspotSearchCalls();
+      expect(calls).toHaveLength(1);
+      expect(calls[0].params).not.toHaveProperty("status");
+      expect(calls[0].params).toMatchObject({ projectKey: "my-project" });
+    });
+
+    it.each([false, true])(
+      "warns about SonarQube >= 9.8 and returns an empty list on 403 (pinToAnalysis=%s)",
+      async (pinToAnalysis) => {
+        const forbiddenError = {
+          isAxiosError: true,
+          response: {
+            status: 403,
+            data: { errors: [{ msg: "Forbidden" }] },
+          },
+          message: "Forbidden",
+        };
+        axiosMocks.get.mockRejectedValueOnce(forbiddenError);
+
+        const client = new SonarQubeClient(
+          pinToAnalysis ? pinnedHotspotConfig : mockConfig,
+        );
+        const result = await client.fetchHotspots();
+
+        expect(result).toEqual({ issues: [], components: [], rules: [] });
+        expect(core.warning).toHaveBeenCalledWith(
+          expect.stringContaining("SonarQube >= 9.8"),
+        );
+        // 403 is permanent: no retry, and the action does not fail
+        expect(axiosMocks.get).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("throws INCOMPLETE_FETCH when paging.total is missing in pin mode", async () => {
+      axiosMocks.get.mockResolvedValueOnce(
+        makeHotspotsResponse({
+          hotspots: [makeHotspot("a")],
+          includeTotal: false,
+        }),
+      );
+
+      const client = new SonarQubeClient(pinnedHotspotConfig);
+      const error = await client.fetchHotspots().catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(SonarQubeError);
+      expect((error as SonarQubeError).code).toBe("INCOMPLETE_FETCH");
+    });
+
+    it("throws INCOMPLETE_FETCH when the collection does not reach paging.total in pin mode", async () => {
+      axiosMocks.get.mockResolvedValueOnce(
+        makeHotspotsResponse({
+          total: 5,
+          hotspots: [makeHotspot("a"), makeHotspot("b")],
+        }),
+      );
+      axiosMocks.get.mockResolvedValueOnce(
+        makeHotspotsResponse({ total: 5, hotspots: [] }),
+      );
+
+      const client = new SonarQubeClient(pinnedHotspotConfig);
+      const error = await client.fetchHotspots().catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(SonarQubeError);
+      expect((error as SonarQubeError).code).toBe("INCOMPLETE_FETCH");
+      expect(getHotspotSearchCalls()).toHaveLength(2);
+    });
+
+    it("throws INCOMPLETE_FETCH when total exceeds the 10k API limit in pin mode", async () => {
+      axiosMocks.get.mockResolvedValueOnce(
+        makeHotspotsResponse({ total: 20000, hotspots: [makeHotspot("a")] }),
+      );
+
+      const client = new SonarQubeClient(pinnedHotspotConfig);
+      const error = await client.fetchHotspots().catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(SonarQubeError);
+      expect((error as SonarQubeError).code).toBe("INCOMPLETE_FETCH");
+      expect(getHotspotSearchCalls()).toHaveLength(1);
+    });
+
+    it("warns and truncates at the 10k API limit in normal mode", async () => {
+      let page = 0;
+      axiosMocks.get.mockImplementation(async (url: string) => {
+        if (url === "/api/hotspots/search") {
+          page++;
+          return makeHotspotsResponse({
+            total: 20000,
+            hotspots: Array.from({ length: 500 }, (_, i) =>
+              makeHotspot(`${page}-${i}`),
+            ),
+          });
+        }
+        return makeHotspotRuleDetailResponse("typescript:S2068");
+      });
+
+      const client = new SonarQubeClient(mockConfig);
+      const result = await client.fetchHotspots();
+
+      expect(page).toBe(20); // stops at the 10k cap instead of paging to 20000
+      expect(result.issues).toHaveLength(10000);
+      expect(core.warning).toHaveBeenCalledWith(
+        expect.stringContaining("exceeds the API limit"),
+      );
+    });
+
+    it("does not fail the run when the project has no hotspots", async () => {
+      axiosMocks.get.mockResolvedValueOnce(
+        makeHotspotsResponse({ total: 0, hotspots: [], components: [] }),
+      );
+
+      const client = new SonarQubeClient(mockConfig);
+      const result = await client.fetchHotspots();
+
+      expect(result).toEqual({ issues: [], components: [], rules: [] });
+      expect(axiosMocks.get).toHaveBeenCalledTimes(1);
     });
   });
 
