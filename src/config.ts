@@ -20,7 +20,6 @@ export interface ActionConfig {
   processingDelay: number;
   minSeverity: SeverityLevel;
   includeResolved: boolean;
-  includeHotspots: boolean;
   prComment: boolean;
   failOnSeverity?: SeverityLevel;
   githubToken?: string;
@@ -173,7 +172,6 @@ export function parseConfig(): ActionConfig {
     processingDelay,
     minSeverity,
     includeResolved: core.getInput("include-resolved") === "true",
-    includeHotspots: core.getInput("include-hotspots") === "true",
     prComment,
     failOnSeverity,
     githubToken:

@@ -47,10 +47,6 @@ inputs:
     description: "Include resolved issues in output"
     required: false
     default: "false"
-  include-hotspots:
-    description: "Fetch SonarQube Security Hotspots and include them in the SARIF output (requires SonarQube >= 9.8)"
-    required: false
-    default: "false"
   pr-comment:
     description: "Post a summary comment on pull requests when issues are found"
     required: false
@@ -101,8 +97,6 @@ outputs:
     description: "Number of VULNERABILITY type issues"
   code-smells-count:
     description: "Number of CODE_SMELL type issues"
-  hotspots-count:
-    description: "Number of SECURITY_HOTSPOT type issues"
   api-request-count:
     description: "Total HTTP requests made to SonarQube API"
   api-error-count:

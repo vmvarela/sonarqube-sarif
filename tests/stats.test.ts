@@ -4,7 +4,6 @@ import {
   filterBySeverity,
   formatStatsForLog,
   setMetricsOutputs,
-  setStatsOutputs,
 } from "../src/stats";
 import type { ProcessingMetrics } from "../src/stats";
 import {
@@ -173,70 +172,6 @@ describe("stats", () => {
       expect(filtered).toHaveLength(1);
       expect(removedCount).toBe(4);
       expect(filtered[0].severity).toBe("BLOCKER");
-    });
-  });
-
-  describe("hotspots (issue #48)", () => {
-    it("counts normalized hotspots by severity and exposes hotspots-count", () => {
-      mockSetOutput.mockClear();
-      const hotspots = [
-        createMockIssue({
-          key: "hotspot-1",
-          type: "SECURITY_HOTSPOT",
-          severity: "CRITICAL",
-          status: "TO_REVIEW",
-        }),
-        createMockIssue({
-          key: "hotspot-2",
-          type: "SECURITY_HOTSPOT",
-          severity: "MAJOR",
-          status: "TO_REVIEW",
-        }),
-        createMockIssue({
-          key: "hotspot-3",
-          type: "SECURITY_HOTSPOT",
-          severity: "MINOR",
-          status: "TO_REVIEW",
-        }),
-      ];
-      const stats = calculateStats(createMockResponse(hotspots));
-
-      expect(stats.totalIssues).toBe(3);
-      expect(stats.byType.SECURITY_HOTSPOT).toBe(3);
-      expect(stats.bySeverity.CRITICAL).toBe(1);
-      expect(stats.bySeverity.MAJOR).toBe(1);
-      expect(stats.bySeverity.MINOR).toBe(1);
-
-      setStatsOutputs(stats);
-      expect(mockSetOutput).toHaveBeenCalledWith("issues-count", 3);
-      expect(mockSetOutput).toHaveBeenCalledWith("hotspots-count", 3);
-      expect(mockSetOutput).toHaveBeenCalledWith("critical-count", 1);
-      expect(mockSetOutput).toHaveBeenCalledWith("minor-count", 1);
-    });
-
-    it("filters hotspots by their normalized severity", () => {
-      const hotspots = [
-        createMockIssue({
-          key: "hotspot-1",
-          type: "SECURITY_HOTSPOT",
-          severity: "CRITICAL",
-        }),
-        createMockIssue({
-          key: "hotspot-2",
-          type: "SECURITY_HOTSPOT",
-          severity: "MAJOR",
-        }),
-        createMockIssue({
-          key: "hotspot-3",
-          type: "SECURITY_HOTSPOT",
-          severity: "MINOR",
-        }),
-      ];
-
-      const { filtered, removedCount } = filterBySeverity(hotspots, "MAJOR");
-
-      expect(filtered.map((i) => i.key)).toEqual(["hotspot-1", "hotspot-2"]);
-      expect(removedCount).toBe(1);
     });
   });
 
