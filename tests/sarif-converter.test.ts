@@ -372,69 +372,6 @@ describe("SarifConverter", () => {
       ).toBe("8.9");
     });
 
-    it("keeps security-severity for a normalized Security Hotspot (issue #48)", () => {
-      const converter = new SarifConverter(SONAR_URL);
-      // Shape produced by client.fetchHotspots(): severity derived from
-      // vulnerabilityProbability HIGH → CRITICAL, rule fetched via
-      // /api/rules/show (which reports INFO for hotspot rules).
-      const data = createMockResponse({
-        issues: [
-          {
-            key: "hotspot-1",
-            rule: "java:S2068",
-            severity: "CRITICAL",
-            component: "project:src/Main.java",
-            project: "project",
-            message: "Make sure that this credential is not hard-coded.",
-            status: "TO_REVIEW",
-            type: "SECURITY_HOTSPOT",
-            line: 42,
-          },
-        ],
-        components: [
-          {
-            key: "project:src/Main.java",
-            path: "src/Main.java",
-            name: "Main.java",
-            qualifier: "FIL",
-          },
-        ],
-        rules: [
-          {
-            key: "java:S2068",
-            name: "Hard-coded credentials",
-            status: "READY",
-            type: "SECURITY_HOTSPOT",
-            severity: "CRITICAL",
-          },
-        ],
-      });
-
-      const result = converter.convert(data);
-      const rule = result.runs[0].tool.driver.rules?.[0];
-      const finding = result.runs[0].results[0];
-
-      expect(rule).toEqual({
-        id: "java:S2068",
-        name: "Hard-coded credentials",
-        shortDescription: { text: "Hard-coded credentials" },
-        helpUri:
-          "https://sonarqube.example.com/coding_rules?open=java%3AS2068&rule_key=java%3AS2068",
-        properties: { tags: ["security_hotspot"], "security-severity": "8.9" },
-        defaultConfiguration: { level: "error" },
-      });
-      expect(rule?.properties?.["security-severity"]).not.toBe("0.0");
-      expect(finding.ruleId).toBe("java:S2068");
-      expect(finding.ruleIndex).toBe(0);
-      expect(finding.level).toBe("error");
-      expect(
-        finding.locations?.[0].physicalLocation?.artifactLocation?.uri,
-      ).toBe("src/Main.java");
-      expect(finding.locations?.[0].physicalLocation?.region?.startLine).toBe(
-        42,
-      );
-    });
-
     it("adds tags for type and language", () => {
       const converter = new SarifConverter(SONAR_URL);
       const data = createMockResponse({

@@ -47,10 +47,6 @@ inputs:
     description: "Include resolved issues in output"
     required: false
     default: "false"
-  include-hotspots:
-    description: "Fetch SonarQube Security Hotspots and include them in the SARIF output (requires SonarQube >= 9.8)"
-    required: false
-    default: "false"
   pr-comment:
     description: "Post a summary comment on pull requests when issues are found"
     required: false
