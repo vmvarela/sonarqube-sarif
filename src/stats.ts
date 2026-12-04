@@ -149,7 +149,6 @@ export function setStatsOutputs(stats: ConversionStats): void {
   core.setOutput("bugs-count", stats.byType.BUG ?? 0);
   core.setOutput("vulnerabilities-count", stats.byType.VULNERABILITY ?? 0);
   core.setOutput("code-smells-count", stats.byType.CODE_SMELL ?? 0);
-  core.setOutput("hotspots-count", stats.byType.SECURITY_HOTSPOT ?? 0);
 }
 
 /**

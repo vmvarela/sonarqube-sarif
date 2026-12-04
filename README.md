@@ -14,7 +14,7 @@ If you already run SonarQube and want the results to show up where developers wo
 
 ## Supported editions
 
-The action works against the SonarQube REST API and is edition-agnostic:
+The action works against the SonarQube REST API and is edition-agnostic. It requires **SonarQube Server 2026.4 or later**: the deprecated `/api/hotspots/search` endpoint is no longer queried, and on 2026.4+ Security Hotspots are reported as issues. Legacy hotspots must be migrated to issues (`api/hotspots/migrate_to_issues`, 2026.5.3+) to appear in the export. The 2026.4 minimum applies to SonarQube Server; SonarCloud versioning differs.
 
 | Edition          | Works?  | Notes                                                   |
 | ---------------- | ------- | ------------------------------------------------------- |
@@ -240,7 +240,7 @@ The action always emits the SARIF path plus counts you can reuse in later workfl
 | `rules-count`                                                                     | Unique rules represented in the result                                                        |
 | `components-count`                                                                | Files/components referenced by remaining issues                                               |
 | `blocker-count` / `critical-count` / `major-count` / `minor-count` / `info-count` | Severity counts                                                                               |
-| `bugs-count` / `vulnerabilities-count` / `code-smells-count` / `hotspots-count`   | Type counts                                                                                   |
+| `bugs-count` / `vulnerabilities-count` / `code-smells-count`                      | Type counts                                                                                   |
 | `api-request-count` / `api-error-count` / `api-retry-count`                       | HTTP request metrics                                                                          |
 | `pages-fetched`                                                                   | Pagination pages retrieved from SonarQube                                                     |
 | `rule-fetch-success-rate`                                                         | Percentage of rule details successfully fetched                                               |
@@ -276,6 +276,7 @@ On the SonarQube side, **Browse** is required. **Execute Analysis** is needed fo
 - **Check annotations are capped at 50.** That is a GitHub Check Run limit, not a project limit. Issues are sorted by severity before the cap is applied, so the most critical findings always survive.
 - **The action does not evaluate SonarQube Quality Gates.** `fail-on-severity` is a separate, issue-based gate.
 - **Community Edition has no branch or PR analysis.** On CE, SonarQube analyzes the project as a whole; this action filters the result to changed files as a best-effort approximation.
+- **Security Hotspots are exported only as issues.** The deprecated `/api/hotspots/search` endpoint is not queried; on SonarQube Server 2026.4+ hotspots are raised as issues, and legacy hotspots must be migrated to issues to appear.
 
 If you need baseline-aware PR decoration on Community Edition, SonarQube Developer Edition is the better tool.
 

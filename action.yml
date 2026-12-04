@@ -97,8 +97,6 @@ outputs:
     description: "Number of VULNERABILITY type issues"
   code-smells-count:
     description: "Number of CODE_SMELL type issues"
-  hotspots-count:
-    description: "Number of SECURITY_HOTSPOT type issues"
   api-request-count:
     description: "Total HTTP requests made to SonarQube API"
   api-error-count:
