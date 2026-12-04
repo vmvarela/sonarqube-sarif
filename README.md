@@ -287,3 +287,5 @@ If you need baseline-aware PR decoration on Community Edition, SonarQube Develop
 ## License
 
 [MIT](LICENSE)
+
+<!-- autolabeler smoke test -->
