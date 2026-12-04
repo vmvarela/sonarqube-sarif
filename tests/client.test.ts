@@ -503,6 +503,11 @@ describe("SonarQubeClient", () => {
             lang: "ts",
             severity: "MAJOR",
             type: "BUG",
+            descriptionSections: {
+              descriptionSections: [
+                { key: "root_cause", content: "Because it is missing" },
+              ],
+            },
           },
         },
       });
@@ -513,6 +518,9 @@ describe("SonarQubeClient", () => {
       expect(result.rules).toHaveLength(1);
       expect(result.rules[0].key).toBe("ts:S9999");
       expect(result.rules[0].name).toBe("Missing Rule");
+      expect(result.rules[0].descriptionSections).toEqual([
+        { key: "root_cause", content: "Because it is missing" },
+      ]);
       expect(core.warning).not.toHaveBeenCalled();
       expect(axiosMocks.get).toHaveBeenCalledTimes(3);
     });

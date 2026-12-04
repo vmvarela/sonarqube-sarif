@@ -1,6 +1,10 @@
 import axios, { AxiosInstance } from "axios";
 import * as core from "@actions/core";
-import { SonarQubeSearchResponse, SonarQubeRule } from "./sonarqube-types";
+import {
+  RuleDescriptionSection,
+  SonarQubeSearchResponse,
+  SonarQubeRule,
+} from "./sonarqube-types";
 import { ActionConfig } from "./config";
 import {
   SonarQubeError,
@@ -115,6 +119,25 @@ function normalizeToArray<T>(value: unknown): T[] {
     return Object.values(value) as T[];
   }
   return [];
+}
+
+function normalizeDescriptionSections(
+  value: unknown,
+): RuleDescriptionSection[] | undefined {
+  const sections = Array.isArray(value)
+    ? value
+    : isRecord(value) && Array.isArray(value.descriptionSections)
+      ? value.descriptionSections
+      : undefined;
+  if (!sections) return undefined;
+
+  const valid = sections.filter(
+    (section): section is RuleDescriptionSection =>
+      isRecord(section) &&
+      typeof section.key === "string" &&
+      typeof section.content === "string",
+  );
+  return valid.length > 0 ? valid : undefined;
 }
 
 function extractSonarErrors(payload: unknown): string | undefined {
@@ -861,6 +884,9 @@ export class SonarQubeClient {
                 langName: rule.langName,
                 htmlDesc: rule.htmlDesc,
                 mdDesc: rule.mdDesc,
+                descriptionSections: normalizeDescriptionSections(
+                  rule.descriptionSections,
+                ),
                 severity: rule.severity,
                 type: rule.type,
               });

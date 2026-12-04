@@ -397,5 +397,88 @@ describe("SarifConverter", () => {
         "js",
       );
     });
+
+    it("joins description sections when html and md descriptions are absent", () => {
+      const converter = new SarifConverter(SONAR_URL);
+      const data = createMockResponse({
+        issues: [],
+        components: [],
+        rules: [
+          {
+            key: "js:S1234",
+            name: "Sectioned Rule",
+            status: "READY",
+            descriptionSections: [
+              { key: "root_cause", content: "First section" },
+              { key: "how_to_fix", content: "Second section" },
+            ],
+          },
+        ],
+      });
+
+      const result = converter.convert(data);
+
+      expect(
+        result.runs[0].tool.driver.rules?.[0].fullDescription?.text,
+      ).toBe("First section\n\nSecond section");
+      expect(
+        result.runs[0].tool.driver.rules?.[0].fullDescription?.markdown,
+      ).toBeUndefined();
+    });
+
+    it("accepts the nested descriptionSections wrapper", () => {
+      const converter = new SarifConverter(SONAR_URL);
+      const data = createMockResponse({
+        issues: [],
+        components: [],
+        rules: [
+          {
+            key: "js:S1234",
+            name: "Wrapped Rule",
+            status: "READY",
+            descriptionSections: {
+              descriptionSections: [
+                { key: "root_cause", content: "Wrapped section" },
+              ],
+            },
+          },
+        ],
+      });
+
+      const result = converter.convert(data);
+
+      expect(
+        result.runs[0].tool.driver.rules?.[0].fullDescription?.text,
+      ).toBe("Wrapped section");
+    });
+
+    it("prefers mdDesc over description sections", () => {
+      const converter = new SarifConverter(SONAR_URL);
+      const data = createMockResponse({
+        issues: [],
+        components: [],
+        rules: [
+          {
+            key: "js:S1234",
+            name: "Markdown Rule",
+            status: "READY",
+            htmlDesc: "<p>HTML</p>",
+            mdDesc: "# Markdown",
+            descriptionSections: [
+              { key: "root_cause", content: "Section text" },
+            ],
+          },
+        ],
+      });
+
+      const result = converter.convert(data);
+
+      expect(
+        result.runs[0].tool.driver.rules?.[0].fullDescription?.text,
+      ).toBe("# Markdown");
+      expect(
+        result.runs[0].tool.driver.rules?.[0].fullDescription?.markdown,
+      ).toBe("# Markdown");
+    });
   });
 });
