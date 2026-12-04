@@ -1,6 +1,12 @@
 import axios, { AxiosInstance } from "axios";
 import * as core from "@actions/core";
-import { SonarQubeSearchResponse, SonarQubeRule } from "./sonarqube-types";
+import {
+  SonarQubeSearchResponse,
+  SonarQubeRule,
+  SonarQubeIssue,
+  SonarQubeComponent,
+  SonarQubeHotspot,
+} from "./sonarqube-types";
 import { ActionConfig } from "./config";
 import {
   SonarQubeError,
@@ -27,11 +33,22 @@ function toSonarQubeDate(value: Date | number): string {
 }
 const API_ENDPOINTS = {
   ISSUES_SEARCH: "/api/issues/search",
+  HOTSPOTS_SEARCH: "/api/hotspots/search",
   RULES_SHOW: "/api/rules/show",
   CE_COMPONENT: "/api/ce/component",
   CE_TASK: "/api/ce/task",
   PROJECT_ANALYSES: "/api/project_analyses/search",
 } as const;
+
+/** vulnerabilityProbability → issue severity used for filters, stats and SARIF. */
+const HOTSPOT_SEVERITY_BY_PROBABILITY: Record<
+  SonarQubeHotspot["vulnerabilityProbability"],
+  SonarQubeIssue["severity"]
+> = {
+  HIGH: "CRITICAL",
+  MEDIUM: "MAJOR",
+  LOW: "MINOR",
+};
 
 const TASK_STATUS = {
   SUCCESS: "SUCCESS",
@@ -77,6 +94,28 @@ interface NormalizedResponse {
   issues: SonarQubeSearchResponse["issues"];
   components: SonarQubeSearchResponse["components"];
   rules: SonarQubeSearchResponse["rules"];
+}
+
+interface HotspotsSearchParams {
+  project: string;
+  projectKey: string;
+  ps: number;
+  p: number;
+  status?: string;
+  branch?: string;
+}
+
+interface NormalizedHotspots {
+  pagingTotal?: number;
+  hotspots: SonarQubeHotspot[];
+  components: SonarQubeComponent[];
+}
+
+/** Hotspots normalized to the issue model, with their rule details. */
+export interface HotspotCollection {
+  issues: SonarQubeIssue[];
+  components: SonarQubeComponent[];
+  rules: SonarQubeRule[];
 }
 
 type SonarApiErrorPayload = {
@@ -172,6 +211,65 @@ function normalizeIssuesResponse(payload: unknown): NormalizedResponse {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function normalizeHotspotsResponse(payload: unknown): NormalizedHotspots {
+  const errorMsg = extractSonarErrors(payload);
+  if (errorMsg) {
+    throw createValidationError(`SonarQube API error: ${errorMsg}`, payload);
+  }
+
+  if (!isRecord(payload)) {
+    throw createValidationError(
+      "Unexpected response: expected JSON object from /api/hotspots/search",
+      typeof payload,
+    );
+  }
+
+  const paging = isRecord(payload.paging) ? payload.paging : undefined;
+  const pagingTotal =
+    paging && typeof paging.total === "number" ? paging.total : undefined;
+
+  const hotspots = normalizeToArray<SonarQubeHotspot>(payload.hotspots);
+  const components = normalizeToArray<SonarQubeComponent>(payload.components);
+
+  if (!Array.isArray(payload.hotspots) && hotspots.length === 0) {
+    const keys = Object.keys(payload).slice(0, 10).join(", ");
+    throw createValidationError(
+      `Unexpected response shape (missing 'hotspots'). Keys: ${keys}`,
+      payload,
+    );
+  }
+
+  return { pagingTotal, hotspots, components };
+}
+
+/**
+ * Normalize a Security Hotspot to the issue model so severity filters, stats
+ * and SARIF conversion apply to it without any special-casing.
+ */
+function hotspotToIssue(hotspot: SonarQubeHotspot): SonarQubeIssue {
+  return {
+    key: hotspot.key,
+    type: "SECURITY_HOTSPOT",
+    // ruleKey is missing on SonarQube < 9.7; fall back to the security category.
+    rule:
+      hotspot.ruleKey ??
+      (hotspot.securityCategory
+        ? `hotspot:${hotspot.securityCategory}`
+        : hotspot.key),
+    severity:
+      HOTSPOT_SEVERITY_BY_PROBABILITY[hotspot.vulnerabilityProbability] ??
+      "MAJOR",
+    component: hotspot.component,
+    project: hotspot.project,
+    line: hotspot.line,
+    textRange: hotspot.textRange,
+    message: hotspot.message,
+    status: hotspot.status,
+    resolution: hotspot.resolution,
+    flows: hotspot.flows,
+  };
 }
 
 /**
@@ -289,6 +387,164 @@ export class SonarQubeClient {
     }
 
     return this.buildResponse(issues, componentMap, ruleMap);
+  }
+
+  /**
+   * Fetch Security Hotspots via /api/hotspots/search (SonarQube >= 9.8) and
+   * normalize them to the issue model so severity filters, stats and SARIF
+   * conversion apply without special-casing.
+   *
+   * Degrades to an empty list (with a warning) on 403 so older servers do not
+   * break the export, including in pin mode.
+   */
+  async fetchHotspots(): Promise<HotspotCollection> {
+    core.info(`Fetching Security Hotspots for project: ${this.projectKey}`);
+
+    const hotspots: SonarQubeIssue[] = [];
+    const componentMap = new Map<string, SonarQubeComponent>();
+
+    let page = 1;
+    let total: number | undefined;
+
+    while (true) {
+      if (page > MAX_PAGES) {
+        if (this.config.pinToAnalysis) {
+          throw new SonarQubeError(
+            `Reached maximum page limit (${MAX_PAGES}) before all hotspots were fetched`,
+            "INCOMPLETE_FETCH",
+          );
+        }
+        core.warning(
+          `Reached maximum page limit (${MAX_PAGES}). Some hotspots may be missing.`,
+        );
+        break;
+      }
+
+      const params = this.buildHotspotsParams(page);
+      core.debug(`Fetching hotspots page ${page}: ${JSON.stringify(params)}`);
+
+      let normalized: NormalizedHotspots;
+      try {
+        const response = await this.withRetry(
+          () => this.client.get(API_ENDPOINTS.HOTSPOTS_SEARCH, { params }),
+          `fetching hotspots page ${page}`,
+        );
+        normalized = normalizeHotspotsResponse(response.data);
+      } catch (error) {
+        // Older SonarQube servers deny /api/hotspots/search with 403; warn and
+        // continue without hotspots instead of failing the export.
+        if (error instanceof SonarQubeError && error.statusCode === 403) {
+          core.warning(
+            "Security Hotspots request was denied (HTTP 403). " +
+              "/api/hotspots/search requires SonarQube >= 9.8. " +
+              "Continuing without hotspots.",
+          );
+          return { issues: [], components: [], rules: [] };
+        }
+        throw error instanceof SonarQubeError
+          ? error
+          : this.handleError(error, "fetching hotspots");
+      }
+
+      this._pagesFetched++;
+
+      if (page === 1) {
+        if (normalized.pagingTotal !== undefined) {
+          total = normalized.pagingTotal;
+          core.info(`Total hotspots to fetch: ${total}`);
+          if (total > SONARQUBE_MAX_RESULTS) {
+            if (this.config.pinToAnalysis) {
+              throw new SonarQubeError(
+                `Total hotspots (${total}) exceeds the API limit (${SONARQUBE_MAX_RESULTS}); a pinned export cannot be verified as complete`,
+                "INCOMPLETE_FETCH",
+              );
+            }
+            core.warning(
+              `Total hotspots (${total}) exceeds the API limit (${SONARQUBE_MAX_RESULTS}). ` +
+                `Only the first ${SONARQUBE_MAX_RESULTS} will be included.`,
+            );
+          }
+        } else {
+          core.warning(
+            "SonarQube response is missing paging.total for hotspots. " +
+              "Falling back to last-page heuristic (fetching until a page has " +
+              `fewer than ${MAX_PAGE_SIZE} results).`,
+          );
+        }
+      }
+
+      hotspots.push(...normalized.hotspots.map(hotspotToIssue));
+      this.mergeIntoMap(componentMap, normalized.components, "key");
+
+      if (total !== undefined) {
+        core.info(
+          `Progress: ${Math.min(hotspots.length, total)}/${total} hotspots`,
+        );
+        if (hotspots.length >= total) break;
+        // No progress against a known total: further pages will not help.
+        if (normalized.hotspots.length === 0) break;
+      } else {
+        core.info(
+          `Progress: ${hotspots.length} hotspots fetched (total unknown)`,
+        );
+        if (normalized.hotspots.length < MAX_PAGE_SIZE) break;
+      }
+      if (hotspots.length >= SONARQUBE_MAX_RESULTS) break;
+
+      page++;
+    }
+
+    if (this.config.pinToAnalysis) {
+      if (total === undefined) {
+        throw new SonarQubeError(
+          "SonarQube response is missing paging.total; a pinned export cannot be verified as complete",
+          "INCOMPLETE_FETCH",
+        );
+      }
+      if (hotspots.length < total) {
+        throw new SonarQubeError(
+          `Collected ${hotspots.length} of ${total} hotspots`,
+          "INCOMPLETE_FETCH",
+        );
+      }
+    }
+
+    // SonarQube caps this endpoint at 10k results; keep the export bounded.
+    if (hotspots.length > SONARQUBE_MAX_RESULTS) {
+      core.warning(
+        `Truncating hotspots to the SonarQube API limit (${SONARQUBE_MAX_RESULTS}).`,
+      );
+      hotspots.length = SONARQUBE_MAX_RESULTS;
+    }
+
+    const ruleMap = new Map<string, SonarQubeRule>();
+    const { issues } = this.deduplicateCollected(
+      hotspots,
+      componentMap,
+      ruleMap,
+    );
+
+    // The endpoint returns no rules[]; fetch details like issue rules do.
+    const missingRuleKeys = this.findMissingRuleKeys(issues, ruleMap);
+    if (missingRuleKeys.length > 0) {
+      core.info(
+        `Fetching details for ${missingRuleKeys.length} hotspot rules...`,
+      );
+      await this.fetchRuleDetails(missingRuleKeys, ruleMap);
+
+      // /api/rules/show reports hotspot rules as INFO; without the
+      // probability-derived severity their security-severity falls to 0.0.
+      for (const issue of issues) {
+        const rule = ruleMap.get(issue.rule);
+        if (rule) rule.severity = issue.severity;
+      }
+    }
+
+    return {
+      issues,
+      components: Array.from(componentMap.values()),
+      rules: Array.from(ruleMap.values()),
+    };
   }
 
   /**
@@ -806,6 +1062,25 @@ export class SonarQubeClient {
     return params;
   }
 
+  private buildHotspotsParams(page: number): HotspotsSearchParams {
+    const params: HotspotsSearchParams = {
+      project: this.projectKey,
+      projectKey: this.projectKey,
+      ps: MAX_PAGE_SIZE,
+      p: page,
+    };
+
+    if (!this.config.includeResolved) {
+      params.status = "TO_REVIEW";
+    }
+
+    if (this.config.branch) {
+      params.branch = this.config.branch;
+    }
+
+    return params;
+  }
+
   private mergeIntoMap<T extends { key?: string }>(
     map: Map<string, T>,
     items: T[],
@@ -835,7 +1110,8 @@ export class SonarQubeClient {
     const BATCH_SIZE = 5;
     let failedCount = 0;
 
-    this._rulesFetchedTotal = ruleKeys.length;
+    // Accumulates across calls: fetchAllIssues and fetchHotspots both report.
+    this._rulesFetchedTotal += ruleKeys.length;
 
     for (let i = 0; i < ruleKeys.length; i += BATCH_SIZE) {
       const batch = ruleKeys.slice(i, i + BATCH_SIZE);

@@ -81,6 +81,17 @@ export async function run(): Promise<void> {
     core.info("Fetching issues from SonarQube...");
     let data = await client.fetchAllIssues();
 
+    if (config.includeHotspots) {
+      core.info("Merging Security Hotspots into the result...");
+      const hotspots = await client.fetchHotspots();
+      data = {
+        ...data,
+        issues: [...data.issues, ...hotspots.issues],
+        components: mergeByKey(data.components, hotspots.components),
+        rules: mergeByKey(data.rules, hotspots.rules),
+      };
+    }
+
     if (pinnedIdentity) {
       await verifyPinnedIdentity(client, config, pinnedIdentity);
     }
@@ -248,6 +259,18 @@ function maybeWarnAboutProjectKey(config: ActionConfig): void {
   core.warning(
     `SonarQube project key '${config.projectKey}' differs from the repository name '${config.repositoryProjectKey}'. Ensure this matches the branch or pull request target project in SonarQube.`,
   );
+}
+
+/** Merge incoming items into an existing list, keeping the first entry per key. */
+function mergeByKey<T extends { key: string }>(
+  existing: T[],
+  incoming: T[],
+): T[] {
+  const map = new Map(existing.map((item) => [item.key, item]));
+  for (const item of incoming) {
+    if (!map.has(item.key)) map.set(item.key, item);
+  }
+  return Array.from(map.values());
 }
 
 function writeOutput(outputFile: string, sarif: object): void {

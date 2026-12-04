@@ -104,6 +104,7 @@ These are the knobs most teams end up using:
 | `processing-delay`    | `0`                 | Wait a fixed number of seconds before fetching issues.           |
 | `pr-comment`          | auto-enabled in PRs | Silence the PR comment if you only want the Check Run.           |
 | `include-resolved`    | `false`             | Include resolved issues in the SARIF output.                     |
+| `include-hotspots`    | `false`             | Also export Security Hotspots (requires SonarQube >= 9.8).       |
 | `output-file`         | `sonarqube.sarif`   | Write the SARIF file somewhere else.                             |
 | `skip-preflight`      | `false`             | Disable startup validation for offline or air-gapped setups.     |
 | `pin-to-analysis`     | `false`             | Only export findings from this workflow's own scan.              |
@@ -126,12 +127,15 @@ These are the knobs most teams end up using:
 | `processing-delay`    | `0`               | Fixed delay (seconds, max `600`) applied before fetching issues. Also runs before the polling loop when `wait-for-processing: true`. |
 | `min-severity`        | `INFO`            | One of `INFO`, `MINOR`, `MAJOR`, `CRITICAL`, `BLOCKER`.                                                                              |
 | `include-resolved`    | `false`           | Includes resolved issues in the fetched dataset.                                                                                     |
+| `include-hotspots`    | `false`           | Fetch Security Hotspots via `/api/hotspots/search` and include them (requires SonarQube >= 9.8).                                     |
 | `pr-comment`          | auto              | Enabled automatically when running in a PR context; set explicitly to `true` or `false` to override.                                 |
 | `fail-on-severity`    | unset             | Fails the Check Run when issues at or above the threshold exist.                                                                     |
 | `github-token`        | `github.token`    | Used for Check Runs, PR comments, and PR file lookup.                                                                                |
 | `skip-preflight`      | `false`           | Skip startup checks (URL reachability, token, project key).                                                                          |
 | `pin-to-analysis`     | `false`           | Wait for this scan's exact task and verify it is still the latest analysis before exporting. See below.                              |
 | `report-task-path`    | —                 | Required when `pin-to-analysis: true`. No default; see below.                                                                        |
+
+> **Note on `include-hotspots`:** opt-in, and it requires **SonarQube >= 9.8** because it queries `/api/hotspots/search`. The endpoint returns at most 10,000 hotspots: the action warns and truncates in normal mode, and reports `incomplete-fetch` under `pin-to-analysis`. SonarQube 2026.4 deprecates the endpoint, where hotspots become security issues.
 
 ## Pinning the export to your own scan
 
@@ -276,6 +280,7 @@ On the SonarQube side, **Browse** is required. **Execute Analysis** is needed fo
 - **Check annotations are capped at 50.** That is a GitHub Check Run limit, not a project limit. Issues are sorted by severity before the cap is applied, so the most critical findings always survive.
 - **The action does not evaluate SonarQube Quality Gates.** `fail-on-severity` is a separate, issue-based gate.
 - **Community Edition has no branch or PR analysis.** On CE, SonarQube analyzes the project as a whole; this action filters the result to changed files as a best-effort approximation.
+- **Security Hotspots are opt-in and capped.** `include-hotspots: true` queries `/api/hotspots/search` (SonarQube >= 9.8) and exports at most 10,000 hotspots — warned and truncated in normal mode, `incomplete-fetch` with `pin-to-analysis`. The endpoint is deprecated in SonarQube 2026.4, where hotspots become security issues.
 
 If you need baseline-aware PR decoration on Community Edition, SonarQube Developer Edition is the better tool.
 

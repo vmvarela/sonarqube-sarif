@@ -8,7 +8,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as fs from "fs";
 import type { ActionConfig } from "../src/config";
-import type { SonarQubeSearchResponse } from "../src/sonarqube-types";
+import type {
+  SonarQubeSearchResponse,
+  SonarQubeIssue,
+} from "../src/sonarqube-types";
 
 // ─── Mocks ────────────────────────────────────────────────────────────────────
 
@@ -48,6 +51,7 @@ vi.mock("@actions/github", () => ({
 }));
 
 const mockFetchAllIssues = vi.fn();
+const mockFetchHotspots = vi.fn();
 const mockWaitForProcessing = vi.fn().mockResolvedValue(undefined);
 const mockGetMetrics = vi.fn().mockReturnValue({
   apiRequestCount: 5,
@@ -61,6 +65,7 @@ vi.mock("../src/client", () => ({
   SonarQubeClient: vi.fn().mockImplementation(function () {
     return {
       fetchAllIssues: mockFetchAllIssues,
+      fetchHotspots: mockFetchHotspots,
       waitForProcessing: mockWaitForProcessing,
       applyProcessingDelay: vi.fn().mockResolvedValue(undefined),
       getMetrics: mockGetMetrics,
@@ -141,6 +146,7 @@ const baseConfig: ActionConfig = {
   pollingInterval: 10,
   processingDelay: 0,
   includeResolved: false,
+  includeHotspots: false,
   prComment: false,
   skipPreflight: true, // Skip pre-flight in unit tests
   pinToAnalysis: false,
@@ -508,7 +514,10 @@ describe("main — pin-to-analysis (issue #79)", () => {
   });
 
   it("verifies identity after the fetch and reports ok only after writing", async () => {
-    mockParseConfig.mockReturnValue(pinnedConfig());
+    mockParseConfig.mockReturnValue({
+      ...pinnedConfig(),
+      includeHotspots: true,
+    });
     mockReadReportTask.mockReturnValue({ ceTaskId: "task-1" });
     mockResolvePinnedAnalysis.mockResolvedValue({
       analysisId: "analysis-1",
@@ -516,11 +525,17 @@ describe("main — pin-to-analysis (issue #79)", () => {
     });
     mockVerifyPinnedIdentity.mockResolvedValue(undefined);
     mockFetchAllIssues.mockResolvedValue(responseWithCritical);
+    mockFetchHotspots.mockResolvedValue({
+      issues: [],
+      components: [],
+      rules: [],
+    });
 
     const { run } = await import("../src/main");
     await run();
 
     const fetchOrder = mockFetchAllIssues.mock.invocationCallOrder[0];
+    const hotspotOrder = mockFetchHotspots.mock.invocationCallOrder[0];
     const verifyOrder = mockVerifyPinnedIdentity.mock.invocationCallOrder[0];
     const writeOrder = vi.mocked(fs.writeFileSync).mock.invocationCallOrder[0];
     const okIndex = mockSetOutput.mock.calls.findIndex(
@@ -528,7 +543,8 @@ describe("main — pin-to-analysis (issue #79)", () => {
     );
     const okOrder = mockSetOutput.mock.invocationCallOrder[okIndex];
 
-    expect(fetchOrder).toBeLessThan(verifyOrder);
+    expect(fetchOrder).toBeLessThan(hotspotOrder);
+    expect(hotspotOrder).toBeLessThan(verifyOrder);
     expect(verifyOrder).toBeLessThan(writeOrder);
     expect(writeOrder).toBeLessThan(okOrder);
   });
@@ -570,5 +586,105 @@ describe("main — pin-to-analysis (issue #79)", () => {
       "invalid-metadata",
     );
     expect(mockSetFailed).toHaveBeenCalled();
+  });
+});
+
+describe("main — include-hotspots (issue #48)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockWaitForProcessing.mockResolvedValue(undefined);
+    mockGetInput.mockReturnValue("");
+    mockFetchHotspots.mockResolvedValue({
+      issues: [],
+      components: [],
+      rules: [],
+    });
+  });
+
+  const normalizedHotspot = (
+    key: string,
+    severity: "CRITICAL" | "MAJOR" | "MINOR",
+    message: string,
+  ): SonarQubeIssue => ({
+    key,
+    rule: "java:S2068",
+    severity,
+    component: "my-project:src/Main.java",
+    project: "my-project",
+    message,
+    status: "TO_REVIEW",
+    type: "SECURITY_HOTSPOT",
+    line: 10,
+  });
+
+  it("merges hotspots and filters them by the normalized min-severity", async () => {
+    mockParseConfig.mockReturnValue({
+      ...baseConfig,
+      includeHotspots: true,
+      minSeverity: "MAJOR",
+    });
+    mockFetchAllIssues.mockResolvedValue(responseEmpty);
+    mockFetchHotspots.mockResolvedValue({
+      issues: [
+        normalizedHotspot("hotspot-1", "CRITICAL", "Hard-coded credential"),
+        normalizedHotspot("hotspot-2", "MINOR", "Weak hash function"),
+      ],
+      components: [
+        {
+          key: "my-project:src/Main.java",
+          name: "Main.java",
+          path: "src/Main.java",
+          qualifier: "FIL",
+        },
+      ],
+      rules: [
+        {
+          key: "java:S2068",
+          name: "Hard-coded credentials",
+          status: "READY",
+          type: "SECURITY_HOTSPOT",
+          severity: "CRITICAL",
+        },
+      ],
+    });
+
+    const { run } = await import("../src/main");
+    await run();
+
+    expect(mockFetchHotspots).toHaveBeenCalledTimes(1);
+    // MINOR hotspot is dropped by min-severity: MAJOR
+    expect(mockSetOutput).toHaveBeenCalledWith("issues-count", 1);
+    expect(mockSetOutput).toHaveBeenCalledWith("hotspots-count", 1);
+    expect(mockSetOutput).toHaveBeenCalledWith("critical-count", 1);
+    expect(mockSetOutput).toHaveBeenCalledWith("export-status", "ok");
+    expect(mockSetFailed).not.toHaveBeenCalled();
+    expect(fs.writeFileSync).toHaveBeenCalled();
+  });
+
+  it("does not fetch hotspots when include-hotspots is off", async () => {
+    mockParseConfig.mockReturnValue({ ...baseConfig });
+    mockFetchAllIssues.mockResolvedValue(responseEmpty);
+
+    const { run } = await import("../src/main");
+    await run();
+
+    expect(mockFetchHotspots).not.toHaveBeenCalled();
+    expect(mockSetOutput).toHaveBeenCalledWith("hotspots-count", 0);
+  });
+
+  it("does not fail the run when the hotspots endpoint returns empty (403)", async () => {
+    mockParseConfig.mockReturnValue({ ...baseConfig, includeHotspots: true });
+    mockFetchAllIssues.mockResolvedValue(responseEmpty);
+    mockFetchHotspots.mockResolvedValue({
+      issues: [],
+      components: [],
+      rules: [],
+    });
+
+    const { run } = await import("../src/main");
+    await run();
+
+    expect(mockSetOutput).toHaveBeenCalledWith("export-status", "ok");
+    expect(mockSetFailed).not.toHaveBeenCalled();
   });
 });

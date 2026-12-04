@@ -29,6 +29,7 @@ export interface SonarQubeIssue {
     }>;
   }>;
   status: string;
+  resolution?: string;
   message: string;
   effort?: string;
   debt?: string;
@@ -72,4 +73,38 @@ export interface SonarQubeSearchResponse {
   issues: SonarQubeIssue[];
   components: SonarQubeComponent[];
   rules: SonarQubeRule[];
+}
+
+/**
+ * Security Hotspot from /api/hotspots/search (SonarQube >= 9.8).
+ * The endpoint returns no `rules[]`; rule details come from /api/rules/show.
+ */
+export interface SonarQubeHotspot {
+  key: string;
+  component: string;
+  project: string;
+  securityCategory?: string;
+  vulnerabilityProbability: "HIGH" | "MEDIUM" | "LOW";
+  ruleKey?: string;
+  status: "TO_REVIEW" | "REVIEWED";
+  resolution?: string;
+  line?: number;
+  textRange?: SonarQubeIssue["textRange"];
+  message: string;
+  messageFormattings?: unknown[];
+  assignee?: string;
+  author?: string;
+  creationDate?: string;
+  updateDate?: string;
+  flows?: SonarQubeIssue["flows"];
+}
+
+export interface HotspotsSearchResponse {
+  hotspots: SonarQubeHotspot[];
+  components: SonarQubeComponent[];
+  paging: {
+    pageIndex: number;
+    pageSize: number;
+    total: number;
+  };
 }
