@@ -56,6 +56,7 @@ describe("pr-comment", () => {
       SECURITY: 3,
       MAINTAINABILITY: 4,
     },
+    hotspots: 0,
     filtered: 0,
   };
 
@@ -73,6 +74,7 @@ describe("pr-comment", () => {
     processingDelay: 0,
     minSeverity: "INFO",
     includeResolved: false,
+    includeHotspots: false,
     prComment: true,
     failOnSeverity: undefined,
     githubToken: "test-token",
@@ -146,6 +148,7 @@ describe("pr-comment", () => {
           SECURITY: 0,
           MAINTAINABILITY: 0,
         },
+        hotspots: 0,
         filtered: 0,
       };
 
@@ -172,6 +175,7 @@ describe("pr-comment", () => {
           SECURITY: 0,
           MAINTAINABILITY: 0,
         },
+        hotspots: 0,
         filtered: 0,
       };
 

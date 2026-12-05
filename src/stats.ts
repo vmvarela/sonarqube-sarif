@@ -21,6 +21,8 @@ export interface ConversionStats {
   components: number;
   bySeverity: Record<ImpactSeverityLevel, number>;
   bySoftwareQuality: Record<SoftwareQuality, number>;
+  /** Findings of type SECURITY_HOTSPOT (opt-in via include-hotspots) */
+  hotspots: number;
   filtered: number;
 }
 
@@ -76,6 +78,8 @@ export function calculateStats(
     components: data.components.length,
     bySeverity,
     bySoftwareQuality,
+    hotspots: data.issues.filter((issue) => issue.type === "SECURITY_HOTSPOT")
+      .length,
     filtered,
   };
 }
@@ -145,6 +149,7 @@ export function setStatsOutputs(stats: ConversionStats): void {
   core.setOutput("issues-count", stats.totalIssues);
   core.setOutput("rules-count", stats.uniqueRules);
   core.setOutput("components-count", stats.components);
+  core.setOutput("hotspots-count", stats.hotspots);
 
   // Individual severity counts
   core.setOutput("blocker-count", stats.bySeverity.BLOCKER ?? 0);

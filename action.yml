@@ -47,6 +47,10 @@ inputs:
     description: "Include resolved issues in output"
     required: false
     default: "false"
+  include-hotspots:
+    description: "Also fetch Security Hotspots via /api/hotspots/search and include them in the output"
+    required: false
+    default: "false"
   pr-comment:
     description: "Post a summary comment on pull requests when issues are found"
     required: false
@@ -81,6 +85,8 @@ outputs:
     description: "Number of unique rules"
   components-count:
     description: "Number of affected components/files"
+  hotspots-count:
+    description: "Number of SECURITY_HOTSPOT findings in the result"
   blocker-count:
     description: "Number of BLOCKER severity issues (highest impact severity per issue)"
   high-count:

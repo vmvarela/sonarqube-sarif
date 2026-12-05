@@ -14,7 +14,7 @@ If you already run SonarQube and want the results to show up where developers wo
 
 ## Supported editions
 
-The action works against the SonarQube REST API and is edition-agnostic. It requires **SonarQube Server 2026.4 or later**: the deprecated `/api/hotspots/search` endpoint is no longer queried, and on 2026.4+ Security Hotspots are reported as issues. Legacy hotspots must be migrated to issues (`api/hotspots/migrate_to_issues`, 2026.5.3+) to appear in the export. The 2026.4 minimum applies to SonarQube Server; SonarCloud versioning differs.
+The action works against the SonarQube REST API and is edition-agnostic. It requires **SonarQube Server 2026.4 or later**. On 2026.4+ Security Hotspots are reported as issues, and legacy hotspots can be migrated to issues (`api/hotspots/migrate_to_issues`, 2026.5.3+); as an opt-in fallback the action can still query the deprecated `/api/hotspots/search` endpoint (`include-hotspots: true`), which SonarQube 2026.4 deprecates but keeps supported until it is removed. The 2026.4 minimum applies to SonarQube Server; SonarCloud versioning differs.
 
 | Edition          | Works?  | Notes                                                   |
 | ---------------- | ------- | ------------------------------------------------------- |
@@ -104,6 +104,7 @@ These are the knobs most teams end up using:
 | `processing-delay`    | `0`                 | Wait a fixed number of seconds before fetching issues.           |
 | `pr-comment`          | auto-enabled in PRs | Silence the PR comment if you only want the Check Run.           |
 | `include-resolved`    | `false`             | Include resolved issues in the SARIF output.                     |
+| `include-hotspots`    | `false`             | Also export Security Hotspots (opt-in, via the deprecated endpoint). |
 | `output-file`         | `sonarqube.sarif`   | Write the SARIF file somewhere else.                             |
 | `skip-preflight`      | `false`             | Disable startup validation for offline or air-gapped setups.     |
 | `pin-to-analysis`     | `false`             | Only export findings from this workflow's own scan.              |
@@ -126,12 +127,15 @@ These are the knobs most teams end up using:
 | `processing-delay`    | `0`               | Fixed delay (seconds, max `600`) applied before fetching issues. Also runs before the polling loop when `wait-for-processing: true`.   |
 | `min-severity`        | `INFO`            | One of `INFO`, `LOW`, `MEDIUM`, `HIGH`, `BLOCKER`. Legacy names `MINOR`, `MAJOR`, `CRITICAL` are accepted as aliases.                  |
 | `include-resolved`    | `false`           | Includes resolved issues in the fetched dataset.                                                                                       |
+| `include-hotspots`    | `false`           | Also fetch Security Hotspots via `/api/hotspots/search` and merge them into the export. Opt-in; see the note below.                      |
 | `pr-comment`          | auto              | Enabled automatically when running in a PR context; set explicitly to `true` or `false` to override.                                   |
 | `fail-on-severity`    | unset             | Fails the Check Run when issues at or above the threshold exist (`INFO`, `LOW`, `MEDIUM`, `HIGH`, `BLOCKER`; legacy aliases accepted). |
 | `github-token`        | `github.token`    | Used for Check Runs, PR comments, and PR file lookup.                                                                                  |
 | `skip-preflight`      | `false`           | Skip startup checks (URL reachability, token, project key).                                                                            |
 | `pin-to-analysis`     | `false`           | Wait for this scan's exact task and verify it is still the latest analysis before exporting. See below.                                |
 | `report-task-path`    | —                 | Required when `pin-to-analysis: true`. No default; see below.                                                                          |
+
+> **Note on `include-hotspots`:** opt-in, off by default. It queries `/api/hotspots/search`, which SonarQube 2026.4 deprecates but still supports until migration/removal (hotspots become security issues there), and merges the results into the export with a `SECURITY` impact derived from each hotspot's vulnerability probability. The endpoint returns at most 10,000 hotspots: the action warns and truncates in normal mode, and reports `incomplete-fetch` under `pin-to-analysis`. A `403` from the endpoint is a warning only — the export continues without hotspots.
 
 ## Pinning the export to your own scan
 
@@ -239,6 +243,7 @@ The action always emits the SARIF path plus counts you can reuse in later workfl
 | `issues-count`                                                               | Total issues after filtering                                                                  |
 | `rules-count`                                                                | Unique rules represented in the result                                                        |
 | `components-count`                                                           | Files/components referenced by remaining issues                                               |
+| `hotspots-count`                                                             | SECURITY_HOTSPOT findings in the result (via `include-hotspots` or returned as issues)                |
 | `blocker-count` / `high-count` / `medium-count` / `low-count` / `info-count` | Severity counts (highest impact severity per issue)                                           |
 | `reliability-count` / `security-count` / `maintainability-count`             | Software quality counts (an issue counts in each quality it impacts)                          |
 | `api-request-count` / `api-error-count` / `api-retry-count`                  | HTTP request metrics                                                                          |
@@ -278,7 +283,7 @@ On the SonarQube side, **Browse** is required. **Execute Analysis** is needed fo
 - **Check annotations are capped at 50.** That is a GitHub Check Run limit, not a project limit. Issues are sorted by severity before the cap is applied, so the most severe findings always survive.
 - **The action does not evaluate SonarQube Quality Gates.** `fail-on-severity` is a separate, issue-based gate.
 - **Community Edition has no branch or PR analysis.** On CE, SonarQube analyzes the project as a whole; this action filters the result to changed files as a best-effort approximation.
-- **Security Hotspots are exported only as issues.** The deprecated `/api/hotspots/search` endpoint is not queried; on SonarQube Server 2026.4+ hotspots are raised as issues, and legacy hotspots must be migrated to issues to appear.
+- **Security Hotspots are opt-in and capped.** With `include-hotspots: true` the action queries the deprecated `/api/hotspots/search` endpoint (SonarQube 2026.4 deprecates it but keeps it supported until migration/removal) and exports at most 10,000 hotspots — warned and truncated in normal mode, `incomplete-fetch` with `pin-to-analysis`. Without the input, only hotspots raised as regular security issues appear.
 
 If you need baseline-aware PR decoration on Community Edition, SonarQube Developer Edition is the better tool.
 

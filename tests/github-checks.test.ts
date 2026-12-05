@@ -61,6 +61,7 @@ describe("github-checks", () => {
       SECURITY: 1,
       MAINTAINABILITY: 3,
     },
+    hotspots: 0,
     filtered: 0,
   };
 
@@ -78,6 +79,7 @@ describe("github-checks", () => {
     processingDelay: 0,
     minSeverity: "INFO",
     includeResolved: false,
+    includeHotspots: false,
     prComment: true,
     githubToken: "test-token",
     skipPreflight: false,
