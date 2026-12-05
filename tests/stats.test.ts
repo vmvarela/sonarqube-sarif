@@ -3,12 +3,14 @@ import {
   calculateStats,
   filterBySeverity,
   formatStatsForLog,
+  setStatsOutputs,
   setMetricsOutputs,
 } from "../src/stats";
-import type { ProcessingMetrics } from "../src/stats";
+import type { ConversionStats, ProcessingMetrics } from "../src/stats";
 import {
   SonarQubeSearchResponse,
   SonarQubeIssue,
+  SonarQubeImpact,
 } from "../src/sonarqube-types";
 
 const mockSetOutput = vi.fn();
@@ -33,6 +35,13 @@ function createMockIssue(
   };
 }
 
+function impact(
+  softwareQuality: SonarQubeImpact["softwareQuality"],
+  severity: SonarQubeImpact["severity"],
+): SonarQubeImpact {
+  return { softwareQuality, severity };
+}
+
 function createMockResponse(
   issues: SonarQubeIssue[] = [],
 ): SonarQubeSearchResponse {
@@ -55,18 +64,45 @@ describe("stats", () => {
       expect(stats.totalIssues).toBe(0);
       expect(stats.uniqueRules).toBe(1);
       expect(stats.components).toBe(1);
-      expect(stats.bySeverity.BLOCKER).toBe(0);
-      expect(stats.bySeverity.CRITICAL).toBe(0);
-      expect(stats.bySeverity.MAJOR).toBe(0);
-      expect(stats.bySeverity.MINOR).toBe(0);
-      expect(stats.bySeverity.INFO).toBe(0);
-      expect(stats.byType.BUG).toBe(0);
-      expect(stats.byType.VULNERABILITY).toBe(0);
-      expect(stats.byType.CODE_SMELL).toBe(0);
-      expect(stats.byType.SECURITY_HOTSPOT).toBe(0);
+      expect(stats.bySeverity).toEqual({
+        BLOCKER: 0,
+        HIGH: 0,
+        MEDIUM: 0,
+        LOW: 0,
+        INFO: 0,
+      });
+      expect(stats.bySoftwareQuality).toEqual({
+        RELIABILITY: 0,
+        SECURITY: 0,
+        MAINTAINABILITY: 0,
+      });
     });
 
-    it("counts issues by severity", () => {
+    it("counts issues by highest impact severity", () => {
+      const issues = [
+        createMockIssue({ impacts: [impact("SECURITY", "BLOCKER")] }),
+        createMockIssue({ impacts: [impact("RELIABILITY", "HIGH")] }),
+        createMockIssue({ impacts: [impact("SECURITY", "MEDIUM")] }),
+        createMockIssue({ impacts: [impact("MAINTAINABILITY", "LOW")] }),
+        createMockIssue({ impacts: [impact("RELIABILITY", "INFO")] }),
+        // Two impacts: the highest one decides the bucket.
+        createMockIssue({
+          impacts: [
+            impact("MAINTAINABILITY", "BLOCKER"),
+            impact("SECURITY", "LOW"),
+          ],
+        }),
+      ];
+      const stats = calculateStats(createMockResponse(issues));
+
+      expect(stats.bySeverity.BLOCKER).toBe(2);
+      expect(stats.bySeverity.HIGH).toBe(1);
+      expect(stats.bySeverity.MEDIUM).toBe(1);
+      expect(stats.bySeverity.LOW).toBe(1);
+      expect(stats.bySeverity.INFO).toBe(1);
+    });
+
+    it("falls back to the legacy severity when impacts are absent", () => {
       const issues = [
         createMockIssue({ severity: "BLOCKER" }),
         createMockIssue({ severity: "CRITICAL" }),
@@ -78,26 +114,59 @@ describe("stats", () => {
       const stats = calculateStats(createMockResponse(issues));
 
       expect(stats.bySeverity.BLOCKER).toBe(1);
-      expect(stats.bySeverity.CRITICAL).toBe(2);
-      expect(stats.bySeverity.MAJOR).toBe(1);
-      expect(stats.bySeverity.MINOR).toBe(1);
+      expect(stats.bySeverity.HIGH).toBe(2);
+      expect(stats.bySeverity.MEDIUM).toBe(1);
+      expect(stats.bySeverity.LOW).toBe(1);
       expect(stats.bySeverity.INFO).toBe(1);
     });
 
-    it("counts issues by type", () => {
+    it("prefers impacts over the legacy severity", () => {
+      const stats = calculateStats(
+        createMockResponse([
+          createMockIssue({
+            severity: "CRITICAL",
+            impacts: [impact("RELIABILITY", "LOW")],
+          }),
+        ]),
+      );
+
+      expect(stats.bySeverity.LOW).toBe(1);
+      expect(stats.bySeverity.HIGH).toBe(0);
+    });
+
+    it("counts every software quality an issue impacts", () => {
       const issues = [
+        createMockIssue({
+          impacts: [
+            impact("RELIABILITY", "MEDIUM"),
+            impact("SECURITY", "LOW"),
+          ],
+        }),
+        createMockIssue({ impacts: [impact("SECURITY", "HIGH")] }),
         createMockIssue({ type: "BUG" }),
         createMockIssue({ type: "VULNERABILITY" }),
+        createMockIssue({ type: "CODE_SMELL" }),
+      ];
+      const stats = calculateStats(createMockResponse(issues));
+
+      // The first issue counts once per quality it impacts.
+      expect(stats.bySoftwareQuality.RELIABILITY).toBe(2);
+      expect(stats.bySoftwareQuality.SECURITY).toBe(3);
+      expect(stats.bySoftwareQuality.MAINTAINABILITY).toBe(1);
+    });
+
+    it("maps legacy types when there are no impacts", () => {
+      const issues = [
+        createMockIssue({ type: "BUG" }),
         createMockIssue({ type: "VULNERABILITY" }),
         createMockIssue({ type: "CODE_SMELL" }),
         createMockIssue({ type: "SECURITY_HOTSPOT" }),
       ];
       const stats = calculateStats(createMockResponse(issues));
 
-      expect(stats.byType.BUG).toBe(1);
-      expect(stats.byType.VULNERABILITY).toBe(2);
-      expect(stats.byType.CODE_SMELL).toBe(1);
-      expect(stats.byType.SECURITY_HOTSPOT).toBe(1);
+      expect(stats.bySoftwareQuality.RELIABILITY).toBe(1);
+      expect(stats.bySoftwareQuality.SECURITY).toBe(2);
+      expect(stats.bySoftwareQuality.MAINTAINABILITY).toBe(1);
     });
 
     it("tracks filtered count", () => {
@@ -109,11 +178,14 @@ describe("stats", () => {
 
   describe("filterBySeverity", () => {
     const allSeverities = [
-      createMockIssue({ key: "1", severity: "INFO" }),
-      createMockIssue({ key: "2", severity: "MINOR" }),
-      createMockIssue({ key: "3", severity: "MAJOR" }),
-      createMockIssue({ key: "4", severity: "CRITICAL" }),
-      createMockIssue({ key: "5", severity: "BLOCKER" }),
+      createMockIssue({ key: "1", impacts: [impact("RELIABILITY", "INFO")] }),
+      createMockIssue({ key: "2", impacts: [impact("RELIABILITY", "LOW")] }),
+      createMockIssue({ key: "3", impacts: [impact("RELIABILITY", "MEDIUM")] }),
+      createMockIssue({ key: "4", impacts: [impact("RELIABILITY", "HIGH")] }),
+      createMockIssue({
+        key: "5",
+        impacts: [impact("RELIABILITY", "BLOCKER")],
+      }),
     ];
 
     it("returns all issues when minSeverity is INFO", () => {
@@ -126,41 +198,37 @@ describe("stats", () => {
       expect(removedCount).toBe(0);
     });
 
-    it("filters out INFO when minSeverity is MINOR", () => {
+    it("filters out INFO when minSeverity is LOW", () => {
       const { filtered, removedCount } = filterBySeverity(
         allSeverities,
-        "MINOR",
+        "LOW",
       );
 
       expect(filtered).toHaveLength(4);
       expect(removedCount).toBe(1);
-      expect(filtered.every((i) => i.severity !== "INFO")).toBe(true);
+      expect(filtered.map((i) => i.key)).toEqual(["2", "3", "4", "5"]);
     });
 
-    it("filters out INFO and MINOR when minSeverity is MAJOR", () => {
+    it("filters out INFO and LOW when minSeverity is MEDIUM", () => {
       const { filtered, removedCount } = filterBySeverity(
         allSeverities,
-        "MAJOR",
+        "MEDIUM",
       );
 
       expect(filtered).toHaveLength(3);
       expect(removedCount).toBe(2);
-      expect(filtered.map((i) => i.severity)).toEqual([
-        "MAJOR",
-        "CRITICAL",
-        "BLOCKER",
-      ]);
+      expect(filtered.map((i) => i.key)).toEqual(["3", "4", "5"]);
     });
 
-    it("keeps only CRITICAL and BLOCKER when minSeverity is CRITICAL", () => {
+    it("keeps only HIGH and BLOCKER when minSeverity is HIGH", () => {
       const { filtered, removedCount } = filterBySeverity(
         allSeverities,
-        "CRITICAL",
+        "HIGH",
       );
 
       expect(filtered).toHaveLength(2);
       expect(removedCount).toBe(3);
-      expect(filtered.map((i) => i.severity)).toEqual(["CRITICAL", "BLOCKER"]);
+      expect(filtered.map((i) => i.key)).toEqual(["4", "5"]);
     });
 
     it("keeps only BLOCKER when minSeverity is BLOCKER", () => {
@@ -171,7 +239,43 @@ describe("stats", () => {
 
       expect(filtered).toHaveLength(1);
       expect(removedCount).toBe(4);
-      expect(filtered[0].severity).toBe("BLOCKER");
+      expect(filtered[0].key).toBe("5");
+    });
+
+    it("uses the highest impact when an issue has several", () => {
+      const multiImpact = createMockIssue({
+        key: "multi",
+        impacts: [
+          impact("MAINTAINABILITY", "BLOCKER"),
+          impact("SECURITY", "LOW"),
+        ],
+      });
+
+      const { filtered } = filterBySeverity([multiImpact], "BLOCKER");
+
+      expect(filtered).toHaveLength(1);
+    });
+
+    it("prefers impacts over the legacy severity", () => {
+      const issue = createMockIssue({
+        key: "impacts-win",
+        severity: "BLOCKER",
+        impacts: [impact("RELIABILITY", "INFO")],
+      });
+
+      expect(filterBySeverity([issue], "MEDIUM").filtered).toHaveLength(0);
+      expect(filterBySeverity([issue], "INFO").filtered).toHaveLength(1);
+    });
+
+    it("falls back to the legacy severity when impacts are absent", () => {
+      const legacyIssues = [
+        createMockIssue({ key: "critical", severity: "CRITICAL" }),
+        createMockIssue({ key: "minor", severity: "MINOR" }),
+      ];
+
+      const { filtered } = filterBySeverity(legacyIssues, "HIGH");
+
+      expect(filtered.map((i) => i.key)).toEqual(["critical"]);
     });
   });
 
@@ -181,12 +285,11 @@ describe("stats", () => {
         totalIssues: 10,
         uniqueRules: 5,
         components: 3,
-        bySeverity: { BLOCKER: 0, CRITICAL: 2, MAJOR: 5, MINOR: 2, INFO: 1 },
-        byType: {
-          BUG: 3,
-          VULNERABILITY: 2,
-          CODE_SMELL: 5,
-          SECURITY_HOTSPOT: 0,
+        bySeverity: { BLOCKER: 0, HIGH: 2, MEDIUM: 5, LOW: 2, INFO: 1 },
+        bySoftwareQuality: {
+          RELIABILITY: 3,
+          SECURITY: 2,
+          MAINTAINABILITY: 5,
         },
         filtered: 0,
       };
@@ -196,8 +299,8 @@ describe("stats", () => {
       expect(lines).toContain("Total issues: 10");
       expect(lines).toContain("Unique rules: 5");
       expect(lines).toContain("Components: 3");
-      expect(lines.some((l) => l.includes("CRITICAL: 2"))).toBe(true);
-      expect(lines.some((l) => l.includes("BUG: 3"))).toBe(true);
+      expect(lines.some((l) => l.includes("HIGH: 2"))).toBe(true);
+      expect(lines.some((l) => l.includes("RELIABILITY: 3"))).toBe(true);
     });
 
     it("includes filtered count when non-zero", () => {
@@ -205,12 +308,11 @@ describe("stats", () => {
         totalIssues: 5,
         uniqueRules: 2,
         components: 1,
-        bySeverity: { BLOCKER: 0, CRITICAL: 0, MAJOR: 5, MINOR: 0, INFO: 0 },
-        byType: {
-          BUG: 0,
-          VULNERABILITY: 0,
-          CODE_SMELL: 5,
-          SECURITY_HOTSPOT: 0,
+        bySeverity: { BLOCKER: 0, HIGH: 0, MEDIUM: 5, LOW: 0, INFO: 0 },
+        bySoftwareQuality: {
+          RELIABILITY: 0,
+          SECURITY: 0,
+          MAINTAINABILITY: 5,
         },
         filtered: 3,
       };
@@ -220,29 +322,72 @@ describe("stats", () => {
       expect(lines.some((l) => l.includes("Filtered out: 3"))).toBe(true);
     });
 
-    it("omits zero-count severities and types from summary", () => {
+    it("omits zero-count severities and qualities from summary", () => {
       const stats = {
         totalIssues: 1,
         uniqueRules: 1,
         components: 1,
-        bySeverity: { BLOCKER: 0, CRITICAL: 0, MAJOR: 1, MINOR: 0, INFO: 0 },
-        byType: {
-          BUG: 0,
-          VULNERABILITY: 0,
-          CODE_SMELL: 1,
-          SECURITY_HOTSPOT: 0,
+        bySeverity: { BLOCKER: 0, HIGH: 0, MEDIUM: 1, LOW: 0, INFO: 0 },
+        bySoftwareQuality: {
+          RELIABILITY: 0,
+          SECURITY: 0,
+          MAINTAINABILITY: 1,
         },
         filtered: 0,
       };
 
       const lines = formatStatsForLog(stats);
       const severityLine = lines.find((l) => l.includes("By severity"));
-      const typeLine = lines.find((l) => l.includes("By type"));
+      const qualityLine = lines.find((l) => l.includes("By quality"));
 
       expect(severityLine).not.toContain("BLOCKER");
-      expect(severityLine).toContain("MAJOR: 1");
-      expect(typeLine).not.toContain("BUG");
-      expect(typeLine).toContain("CODE_SMELL: 1");
+      expect(severityLine).toContain("MEDIUM: 1");
+      expect(qualityLine).not.toContain("RELIABILITY");
+      expect(qualityLine).toContain("MAINTAINABILITY: 1");
+    });
+  });
+
+  describe("setStatsOutputs", () => {
+    const baseStats: ConversionStats = {
+      totalIssues: 7,
+      uniqueRules: 4,
+      components: 3,
+      bySeverity: { BLOCKER: 1, HIGH: 2, MEDIUM: 3, LOW: 1, INFO: 0 },
+      bySoftwareQuality: { RELIABILITY: 4, SECURITY: 2, MAINTAINABILITY: 3 },
+      filtered: 0,
+    };
+
+    beforeEach(() => {
+      mockSetOutput.mockClear();
+    });
+
+    it("sets the severity and software quality count outputs", () => {
+      setStatsOutputs(baseStats);
+
+      expect(mockSetOutput).toHaveBeenCalledWith("issues-count", 7);
+      expect(mockSetOutput).toHaveBeenCalledWith("rules-count", 4);
+      expect(mockSetOutput).toHaveBeenCalledWith("components-count", 3);
+      expect(mockSetOutput).toHaveBeenCalledWith("blocker-count", 1);
+      expect(mockSetOutput).toHaveBeenCalledWith("high-count", 2);
+      expect(mockSetOutput).toHaveBeenCalledWith("medium-count", 3);
+      expect(mockSetOutput).toHaveBeenCalledWith("low-count", 1);
+      expect(mockSetOutput).toHaveBeenCalledWith("info-count", 0);
+      expect(mockSetOutput).toHaveBeenCalledWith("reliability-count", 4);
+      expect(mockSetOutput).toHaveBeenCalledWith("security-count", 2);
+      expect(mockSetOutput).toHaveBeenCalledWith("maintainability-count", 3);
+      expect(mockSetOutput).toHaveBeenCalledTimes(11);
+    });
+
+    it("does not emit the legacy severity or type outputs", () => {
+      setStatsOutputs(baseStats);
+
+      const names = mockSetOutput.mock.calls.map(([name]) => name);
+      expect(names).not.toContain("critical-count");
+      expect(names).not.toContain("major-count");
+      expect(names).not.toContain("minor-count");
+      expect(names).not.toContain("bugs-count");
+      expect(names).not.toContain("vulnerabilities-count");
+      expect(names).not.toContain("code-smells-count");
     });
   });
 

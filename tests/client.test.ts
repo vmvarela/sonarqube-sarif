@@ -1095,6 +1095,31 @@ describe("SonarQubeClient", () => {
       );
     });
 
+    it("keeps partitioning by the legacy type list (types partition unchanged)", async () => {
+      axiosMocks.get.mockResolvedValueOnce(makeCountResponse(15000));
+      axiosMocks.get.mockResolvedValueOnce(makeCountResponse(0));
+      axiosMocks.get.mockResolvedValueOnce(makeCountResponse(0));
+      axiosMocks.get.mockResolvedValueOnce(makeCountResponse(0));
+
+      const client = new SonarQubeClient(mockConfig);
+      const result = await client.fetchAllIssues();
+
+      expect(result.issues).toHaveLength(0);
+
+      // One unfiltered count, then one count per partition type, in order.
+      const typeParams = axiosMocks.get.mock.calls.map(
+        (call) =>
+          (call[1] as { params?: { types?: string } } | undefined)?.params
+            ?.types,
+      );
+      expect(typeParams).toEqual([
+        undefined,
+        "BUG",
+        "VULNERABILITY",
+        "CODE_SMELL",
+      ]);
+    });
+
     it("uses date bisection when a single type exceeds 10000", async () => {
       axiosMocks.get.mockResolvedValueOnce(makeCountResponse(25000));
       axiosMocks.get.mockResolvedValueOnce(makeCountResponse(12000));

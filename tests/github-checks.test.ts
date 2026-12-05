@@ -51,16 +51,15 @@ describe("github-checks", () => {
     components: 2,
     bySeverity: {
       BLOCKER: 1,
-      CRITICAL: 1,
-      MAJOR: 2,
-      MINOR: 1,
+      HIGH: 1,
+      MEDIUM: 2,
+      LOW: 1,
       INFO: 0,
     },
-    byType: {
-      BUG: 2,
-      VULNERABILITY: 1,
-      CODE_SMELL: 2,
-      SECURITY_HOTSPOT: 0,
+    bySoftwareQuality: {
+      RELIABILITY: 2,
+      SECURITY: 1,
+      MAINTAINABILITY: 3,
     },
     filtered: 0,
   };
@@ -135,8 +134,8 @@ describe("github-checks", () => {
     });
 
     it("returns true when issues exist at threshold severity", () => {
-      expect(shouldFailCheck(mockStats, "CRITICAL")).toBe(true);
-      expect(shouldFailCheck(mockStats, "MAJOR")).toBe(true);
+      expect(shouldFailCheck(mockStats, "HIGH")).toBe(true);
+      expect(shouldFailCheck(mockStats, "MEDIUM")).toBe(true);
       expect(shouldFailCheck(mockStats, "BLOCKER")).toBe(true);
     });
 
@@ -145,14 +144,14 @@ describe("github-checks", () => {
         ...mockStats,
         bySeverity: {
           BLOCKER: 0,
-          CRITICAL: 0,
-          MAJOR: 0,
-          MINOR: 3,
+          HIGH: 0,
+          MEDIUM: 0,
+          LOW: 3,
           INFO: 2,
         },
       };
-      expect(shouldFailCheck(statsNoHighSeverity, "MAJOR")).toBe(false);
-      expect(shouldFailCheck(statsNoHighSeverity, "MINOR")).toBe(true);
+      expect(shouldFailCheck(statsNoHighSeverity, "MEDIUM")).toBe(false);
+      expect(shouldFailCheck(statsNoHighSeverity, "LOW")).toBe(true);
     });
   });
 
@@ -161,10 +160,10 @@ describe("github-checks", () => {
       const emptyStats: ConversionStats = {
         ...mockStats,
         totalIssues: 0,
-        bySeverity: { BLOCKER: 0, CRITICAL: 0, MAJOR: 0, MINOR: 0, INFO: 0 },
+        bySeverity: { BLOCKER: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFO: 0 },
       };
       expect(determineConclusion(emptyStats, undefined)).toBe("success");
-      expect(determineConclusion(emptyStats, "CRITICAL")).toBe("success");
+      expect(determineConclusion(emptyStats, "HIGH")).toBe("success");
     });
 
     it("returns neutral when issues exist but no failOnSeverity", () => {
@@ -172,8 +171,8 @@ describe("github-checks", () => {
     });
 
     it("returns failure when issues at or above failOnSeverity", () => {
-      expect(determineConclusion(mockStats, "CRITICAL")).toBe("failure");
-      expect(determineConclusion(mockStats, "MAJOR")).toBe("failure");
+      expect(determineConclusion(mockStats, "HIGH")).toBe("failure");
+      expect(determineConclusion(mockStats, "MEDIUM")).toBe("failure");
     });
 
     it("returns neutral when issues below failOnSeverity", () => {
@@ -181,13 +180,13 @@ describe("github-checks", () => {
         ...mockStats,
         bySeverity: {
           BLOCKER: 0,
-          CRITICAL: 0,
-          MAJOR: 0,
-          MINOR: 2,
+          HIGH: 0,
+          MEDIUM: 0,
+          LOW: 2,
           INFO: 1,
         },
       };
-      expect(determineConclusion(statsLowSeverity, "MAJOR")).toBe("neutral");
+      expect(determineConclusion(statsLowSeverity, "MEDIUM")).toBe("neutral");
     });
   });
 
@@ -202,7 +201,7 @@ describe("github-checks", () => {
         end_line: 12,
         annotation_level: "failure",
         message: "Fix this critical issue",
-        title: "[CRITICAL] java:S1234",
+        title: "[HIGH RELIABILITY] java:S1234",
       });
       expect(annotations[1]).toEqual({
         path: "src/main/Other.java",
@@ -210,8 +209,34 @@ describe("github-checks", () => {
         end_line: 25,
         annotation_level: "warning",
         message: "Fix this major issue",
-        title: "[MAJOR] java:S5678",
+        title: "[MEDIUM MAINTAINABILITY] java:S5678",
       });
+    });
+
+    it("derives the annotation level and label from impacts", () => {
+      const withImpacts: SonarQubeIssue[] = [
+        {
+          ...mockIssues[0],
+          severity: "MINOR", // legacy severity must not win over impacts
+          impacts: [
+            { softwareQuality: "MAINTAINABILITY", severity: "BLOCKER" },
+            { softwareQuality: "SECURITY", severity: "LOW" },
+          ],
+        },
+        {
+          ...mockIssues[1],
+          impacts: [{ softwareQuality: "SECURITY", severity: "MEDIUM" }],
+        },
+      ];
+
+      const annotations = createAnnotations(withImpacts, mockComponents);
+
+      expect(annotations[0].annotation_level).toBe("failure");
+      expect(annotations[0].title).toBe(
+        "[BLOCKER MAINTAINABILITY,SECURITY] java:S1234",
+      );
+      expect(annotations[1].annotation_level).toBe("warning");
+      expect(annotations[1].title).toBe("[MEDIUM SECURITY] java:S5678");
     });
 
     it("sorts by severity (most severe first)", () => {
@@ -274,8 +299,8 @@ describe("github-checks", () => {
       expect(summary).toContain("| Unique Rules | 3 |");
       expect(summary).toContain("### By Severity");
       expect(summary).toContain("| BLOCKER | 1 |");
-      expect(summary).toContain("### By Type");
-      expect(summary).toContain("| BUG | 2 |");
+      expect(summary).toContain("### By Software Quality");
+      expect(summary).toContain("| RELIABILITY | 2 |");
       expect(summary).toContain("View in Security Tab");
       expect(summary).toContain("pr%3A42");
       expect(summary).toContain("tool%3ASonarQube");
@@ -289,12 +314,11 @@ describe("github-checks", () => {
       const emptyStats: ConversionStats = {
         ...mockStats,
         totalIssues: 0,
-        bySeverity: { BLOCKER: 0, CRITICAL: 0, MAJOR: 0, MINOR: 0, INFO: 0 },
-        byType: {
-          BUG: 0,
-          VULNERABILITY: 0,
-          CODE_SMELL: 0,
-          SECURITY_HOTSPOT: 0,
+        bySeverity: { BLOCKER: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFO: 0 },
+        bySoftwareQuality: {
+          RELIABILITY: 0,
+          SECURITY: 0,
+          MAINTAINABILITY: 0,
         },
       };
 
@@ -308,7 +332,7 @@ describe("github-checks", () => {
       const statsWithFiltered = { ...mockStats, filtered: 10 };
       const configWithMinSeverity = {
         ...mockConfig,
-        minSeverity: "MAJOR" as const,
+        minSeverity: "MEDIUM" as const,
       };
 
       const summary = formatCheckSummary(
@@ -317,6 +341,7 @@ describe("github-checks", () => {
       );
 
       expect(summary).toContain("10 issues were filtered out");
+      expect(summary).toContain("below MEDIUM severity threshold");
     });
 
     it("includes truncation notice when issues exceed annotation limit", () => {
@@ -373,7 +398,7 @@ describe("github-checks", () => {
       mockCreateCheck.mockResolvedValueOnce({});
 
       await createCheckRun({
-        config: { ...mockConfig, failOnSeverity: "CRITICAL" },
+        config: { ...mockConfig, failOnSeverity: "HIGH" },
         stats: mockStats,
         issues: mockIssues,
         components: mockComponents,
@@ -393,7 +418,7 @@ describe("github-checks", () => {
       const emptyStats: ConversionStats = {
         ...mockStats,
         totalIssues: 0,
-        bySeverity: { BLOCKER: 0, CRITICAL: 0, MAJOR: 0, MINOR: 0, INFO: 0 },
+        bySeverity: { BLOCKER: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFO: 0 },
       };
 
       await createCheckRun({

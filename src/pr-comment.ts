@@ -32,9 +32,9 @@ export function formatSummaryMarkdown(
     .map(([sev, count]) => `| ${sev} | ${count} |`)
     .join("\n");
 
-  const typeRows = Object.entries(stats.byType)
+  const qualityRows = Object.entries(stats.bySoftwareQuality)
     .filter(([_, count]) => count > 0)
-    .map(([type, count]) => `| ${type} | ${count} |`)
+    .map(([quality, count]) => `| ${quality} | ${count} |`)
     .join("\n");
 
   const filteredNote =
@@ -68,12 +68,12 @@ ${severityRows}
     : ""
 }
 ${
-  typeRows
-    ? `### By Type
+  qualityRows
+    ? `### By Software Quality
 
-| Type | Count |
-|------|-------|
-${typeRows}
+| Quality | Count |
+|---------|-------|
+${qualityRows}
 `
     : ""
 }

@@ -6,6 +6,11 @@ import {
   SonarQubeComponent,
 } from "./sonarqube-types";
 import {
+  ImpactSeverityLevel,
+  maxImpactSeverity,
+  toImpactSeverity,
+} from "./config";
+import {
   SarifLog,
   SarifRun,
   SarifResult,
@@ -22,21 +27,26 @@ const SARIF_VERSION = "2.1.0" as const;
 const SARIF_SCHEMA =
   "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json";
 
-const SECURITY_TYPES = ["VULNERABILITY", "SECURITY_HOTSPOT"] as const;
+// Legacy fallback: before impacts existed, SonarQube marked security findings
+// by type. Rules without impacts keep that behaviour.
+const LEGACY_SECURITY_TYPES = ["VULNERABILITY", "SECURITY_HOTSPOT"] as const;
 
-const SEVERITY_TO_LEVEL: Record<string, "error" | "warning" | "note"> = {
+const SEVERITY_TO_LEVEL: Record<
+  ImpactSeverityLevel,
+  "error" | "warning" | "note"
+> = {
   BLOCKER: "error",
-  CRITICAL: "error",
-  MAJOR: "warning",
-  MINOR: "note",
+  HIGH: "error",
+  MEDIUM: "warning",
+  LOW: "note",
   INFO: "note",
 };
 
-const SECURITY_SEVERITY_SCORES: Record<string, string> = {
+const SECURITY_SEVERITY_SCORES: Record<ImpactSeverityLevel, string> = {
   BLOCKER: "10.0",
-  CRITICAL: "8.9",
-  MAJOR: "6.9",
-  MINOR: "3.9",
+  HIGH: "8.9",
+  MEDIUM: "6.9",
+  LOW: "3.9",
   INFO: "0.0",
 };
 
@@ -119,26 +129,8 @@ export class SarifConverter {
     return path;
   }
 
-  private getSeverityLevel(
-    severity: string,
-    type: string,
-  ): "error" | "warning" | "note" {
-    // Security issues: BLOCKER/CRITICAL = error, others = warning
-    if (this.isSecurityType(type)) {
-      return severity === "BLOCKER" || severity === "CRITICAL"
-        ? "error"
-        : "warning";
-    }
-
-    return SEVERITY_TO_LEVEL[severity] ?? "note";
-  }
-
-  private getSecuritySeverity(severity: string): string {
+  private getSecuritySeverity(severity: ImpactSeverityLevel): string {
     return SECURITY_SEVERITY_SCORES[severity] ?? "0.0";
-  }
-
-  private isSecurityType(type: string): boolean {
-    return SECURITY_TYPES.includes(type as (typeof SECURITY_TYPES)[number]);
   }
 
   private convertIssue(
@@ -147,9 +139,22 @@ export class SarifConverter {
   ): SarifResult {
     const result: SarifResult = {
       ruleId: issue.rule,
-      level: this.getSeverityLevel(issue.severity, issue.type),
+      level:
+        SEVERITY_TO_LEVEL[maxImpactSeverity(issue.impacts, issue.severity)],
       message: { text: issue.message },
     };
+
+    // GitHub's security-severity comes from the SECURITY impact only, and is
+    // independent of the overall level (a blocking maintainability issue with a
+    // low security impact keeps score 3.9).
+    const securityImpact = issue.impacts?.find(
+      (impact) => impact.softwareQuality === "SECURITY",
+    );
+    if (securityImpact) {
+      result.properties = {
+        "security-severity": this.getSecuritySeverity(securityImpact.severity),
+      };
+    }
 
     // Add rule index if available
     if (typeof ruleIndex === "number") {
@@ -280,22 +285,51 @@ export class SarifConverter {
 
     // Properties and tags
     const tags: string[] = [];
-    if (rule.type) tags.push(rule.type.toLowerCase());
+    if (rule.impacts?.length) {
+      for (const impact of rule.impacts) {
+        tags.push(impact.softwareQuality.toLowerCase());
+      }
+      if (rule.cleanCodeAttributeCategory) {
+        tags.push(rule.cleanCodeAttributeCategory.toLowerCase());
+      }
+    } else if (rule.type) {
+      tags.push(rule.type.toLowerCase());
+    }
     if (rule.lang) tags.push(rule.lang);
 
     descriptor.properties = { tags };
 
-    // Security severity for vulnerabilities/hotspots
-    if (rule.type && this.isSecurityType(rule.type)) {
+    if (rule.impacts?.length) {
+      const securityImpact = rule.impacts.find(
+        (impact) => impact.softwareQuality === "SECURITY",
+      );
+      if (securityImpact) {
+        descriptor.properties["security-severity"] = this.getSecuritySeverity(
+          securityImpact.severity,
+        );
+      }
+    } else if (
+      rule.type &&
+      LEGACY_SECURITY_TYPES.includes(
+        rule.type as (typeof LEGACY_SECURITY_TYPES)[number],
+      )
+    ) {
+      // Legacy fallback: no impacts, so score the security type by its
+      // pre-impacts severity.
       descriptor.properties["security-severity"] = this.getSecuritySeverity(
-        rule.severity ?? "INFO",
+        toImpactSeverity(rule.severity) ?? "INFO",
       );
     }
 
-    // Default configuration
-    if (rule.severity) {
+    // Default configuration: the highest impact wins; without impacts the
+    // legacy severity still decides.
+    if (rule.impacts?.length) {
       descriptor.defaultConfiguration = {
-        level: this.getSeverityLevel(rule.severity, rule.type ?? "CODE_SMELL"),
+        level: SEVERITY_TO_LEVEL[maxImpactSeverity(rule.impacts)],
+      };
+    } else if (rule.severity) {
+      descriptor.defaultConfiguration = {
+        level: SEVERITY_TO_LEVEL[toImpactSeverity(rule.severity) ?? "INFO"],
       };
     }
 

@@ -285,9 +285,9 @@ async function writeSummary(
     .filter(([_, count]) => count > 0)
     .map(([sev, count]) => [sev, count.toString()]);
 
-  const typeRows = Object.entries(stats.byType)
+  const qualityRows = Object.entries(stats.bySoftwareQuality)
     .filter(([_, count]) => count > 0)
-    .map(([type, count]) => [type, count.toString()]);
+    .map(([quality, count]) => [quality, count.toString()]);
 
   const sarifSizeKb = (metrics.sarifFileSizeBytes / 1024).toFixed(1);
   const processingTimeSec = (metrics.processingTimeMs / 1000).toFixed(1);
@@ -312,13 +312,13 @@ async function writeSummary(
       ],
       ...severityRows,
     ])
-    .addHeading("By Type", 3)
+    .addHeading("By Software Quality", 3)
     .addTable([
       [
-        { data: "Type", header: true },
+        { data: "Quality", header: true },
         { data: "Count", header: true },
       ],
-      ...typeRows,
+      ...qualityRows,
     ])
     .addHeading("Pipeline Metrics", 3)
     .addTable([
