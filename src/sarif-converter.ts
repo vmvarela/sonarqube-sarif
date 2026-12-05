@@ -258,11 +258,18 @@ export class SarifConverter {
       shortDescription: { text: rule.name },
     };
 
-    // Full description
-    if (rule.htmlDesc != null || rule.mdDesc != null) {
-      descriptor.fullDescription = {
-        text: rule.htmlDesc ?? rule.mdDesc ?? rule.name,
-      };
+    // Full description. SonarQube removed htmlDesc in 2025.1; prefer the
+    // structured sections and keep the older fields as fallbacks.
+    const sections = Array.isArray(rule.descriptionSections)
+      ? rule.descriptionSections
+      : rule.descriptionSections?.descriptionSections;
+    const sectionText = sections
+      ?.map((section) => section.content)
+      .filter(Boolean)
+      .join("\n\n");
+    const descriptionText = rule.mdDesc ?? sectionText ?? rule.htmlDesc;
+    if (descriptionText != null) {
+      descriptor.fullDescription = { text: descriptionText };
       if (rule.mdDesc) {
         descriptor.fullDescription.markdown = rule.mdDesc;
       }

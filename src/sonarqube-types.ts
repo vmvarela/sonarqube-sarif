@@ -39,6 +39,12 @@ export interface SonarQubeIssue {
   type: "BUG" | "VULNERABILITY" | "CODE_SMELL" | "SECURITY_HOTSPOT";
 }
 
+export interface RuleDescriptionSection {
+  key: string;
+  content: string;
+  context?: string;
+}
+
 export interface SonarQubeRule {
   key: string;
   name: string;
@@ -47,6 +53,9 @@ export interface SonarQubeRule {
   langName?: string;
   htmlDesc?: string;
   mdDesc?: string;
+  descriptionSections?:
+    | RuleDescriptionSection[]
+    | { descriptionSections: RuleDescriptionSection[] };
   severity?: string;
   type?: string;
 }
