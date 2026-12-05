@@ -14,7 +14,8 @@ export interface SonarQubeImpact {
 export interface SonarQubeIssue {
   key: string;
   rule: string;
-  severity: "BLOCKER" | "CRITICAL" | "MAJOR" | "MINOR" | "INFO";
+  /** Legacy pre-impacts severity. Hotspots carry impacts only, so optional. */
+  severity?: "BLOCKER" | "CRITICAL" | "MAJOR" | "MINOR" | "INFO";
   component: string;
   project: string;
   line?: number;
@@ -38,6 +39,7 @@ export interface SonarQubeIssue {
     }>;
   }>;
   status: string;
+  resolution?: string;
   message: string;
   effort?: string;
   debt?: string;
@@ -96,4 +98,39 @@ export interface SonarQubeSearchResponse {
   issues: SonarQubeIssue[];
   components: SonarQubeComponent[];
   rules: SonarQubeRule[];
+}
+
+/**
+ * Security Hotspot from /api/hotspots/search. The endpoint is deprecated as of
+ * SonarQube 2026.4 and returns no `rules[]`; rule details come from
+ * /api/rules/show.
+ */
+export interface SonarQubeHotspot {
+  key: string;
+  component: string;
+  project: string;
+  securityCategory?: string;
+  vulnerabilityProbability: "HIGH" | "MEDIUM" | "LOW";
+  ruleKey?: string;
+  status: "TO_REVIEW" | "REVIEWED";
+  resolution?: string;
+  line?: number;
+  textRange?: SonarQubeIssue["textRange"];
+  message: string;
+  flows?: SonarQubeIssue["flows"];
+  messageFormattings?: unknown[];
+  assignee?: string;
+  author?: string;
+  creationDate?: string;
+  updateDate?: string;
+}
+
+export interface HotspotsSearchResponse {
+  hotspots: SonarQubeHotspot[];
+  components: SonarQubeComponent[];
+  paging: {
+    pageIndex: number;
+    pageSize: number;
+    total: number;
+  };
 }

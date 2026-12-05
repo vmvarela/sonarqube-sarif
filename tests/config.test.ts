@@ -92,6 +92,7 @@ describe("config", () => {
       expect(config.pollingInterval).toBe(10);
       expect(config.minSeverity).toBe("INFO");
       expect(config.includeResolved).toBe(false);
+      expect(config.includeHotspots).toBe(false);
       expect(config.prComment).toBe(true); // Defaults to true when in PR context
       expect(config.failOnSeverity).toBeUndefined(); // No default
     });
@@ -371,6 +372,22 @@ describe("config", () => {
       expect(config.skipPreflight).toBe(false);
     });
 
+    it("parses include-hotspots as true when set", () => {
+      vi.mocked(core.getInput).mockImplementation((name: string) => {
+        const inputs: Record<string, string> = {
+          "sonar-host-url": "https://sonar.example.com",
+          "sonar-token": "secret-token",
+          "project-key": "my-project",
+          "include-hotspots": "true",
+        };
+        return inputs[name] || "";
+      });
+
+      const config = parseConfig();
+
+      expect(config.includeHotspots).toBe(true);
+    });
+
     it("defaults pin-to-analysis to false with no report-task-path", () => {
       vi.mocked(core.getInput).mockImplementation((name: string) => {
         const inputs: Record<string, string> = {
@@ -436,6 +453,7 @@ describe("config", () => {
         processingDelay: 0,
         minSeverity: "INFO" as const,
         includeResolved: false,
+        includeHotspots: false,
         prComment: false,
         skipPreflight: false,
       };
@@ -459,6 +477,7 @@ describe("config", () => {
         processingDelay: 0,
         minSeverity: "INFO" as const,
         includeResolved: false,
+        includeHotspots: false,
         prComment: false,
         skipPreflight: false,
       };

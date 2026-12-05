@@ -63,6 +63,7 @@ const baseConfig: ActionConfig = {
   processingDelay: 0,
   minSeverity: "INFO",
   includeResolved: false,
+  includeHotspots: false,
   prComment: false,
   failOnSeverity: undefined,
   githubToken: undefined,

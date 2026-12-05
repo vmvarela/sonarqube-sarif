@@ -439,6 +439,72 @@ describe("SarifConverter", () => {
       expect(issue.level).toBe("error");
       expect(issue.properties).toBeUndefined();
     });
+
+    it("scores normalized hotspots 8.9 / 6.9 / 3.9 from their SECURITY impact", () => {
+      const converter = new SarifConverter(SONAR_URL);
+      // Shape produced by client.fetchHotspots(): no legacy severity, only a
+      // SECURITY impact derived from vulnerabilityProbability, and rule
+      // impacts overridden the same way (rules/show has none of its own).
+      const hotspot = (
+        id: string,
+        probability: "HIGH" | "MEDIUM" | "LOW",
+      ): SonarQubeIssue => ({
+        key: `hotspot-${id}`,
+        rule: `java:S${id}`,
+        component: "project:src/Main.java",
+        project: "project",
+        message: `Hotspot ${id}`,
+        status: "TO_REVIEW",
+        type: "SECURITY_HOTSPOT",
+        line: 42,
+        impacts: [{ softwareQuality: "SECURITY", severity: probability }],
+      });
+
+      const data = createMockResponse({
+        issues: [hotspot("high", "HIGH"), hotspot("med", "MEDIUM"), hotspot("low", "LOW")],
+        components: [
+          {
+            key: "project:src/Main.java",
+            path: "src/Main.java",
+            name: "Main.java",
+            qualifier: "FIL",
+          },
+        ],
+        rules: ["high", "med", "low"].map((id) => ({
+          key: `java:S${id}`,
+          name: `Rule ${id}`,
+          status: "READY",
+          type: "SECURITY_HOTSPOT",
+          impacts: [
+            {
+              softwareQuality: "SECURITY",
+              severity: id === "high" ? "HIGH" : id === "med" ? "MEDIUM" : "LOW",
+            } as const,
+          ],
+        })),
+      });
+
+      const result = converter.convert(data);
+      const findings = result.runs[0].results;
+      const rules = result.runs[0].tool.driver.rules ?? [];
+
+      expect(findings.map((f) => f.level)).toEqual([
+        "error",
+        "warning",
+        "note",
+      ]);
+      expect(
+        findings.map((f) => f.properties?.["security-severity"]),
+      ).toEqual(["8.9", "6.9", "3.9"]);
+      expect(findings.map((f) => f.ruleId)).toEqual([
+        "java:Shigh",
+        "java:Smed",
+        "java:Slow",
+      ]);
+      expect(
+        rules.map((r) => r.properties?.["security-severity"]),
+      ).toEqual(["8.9", "6.9", "3.9"]);
+    });
   });
 
   describe("rule conversion", () => {

@@ -169,6 +169,39 @@ describe("stats", () => {
       expect(stats.bySoftwareQuality.MAINTAINABILITY).toBe(1);
     });
 
+    it("counts normalized hotspots and exposes hotspots-count", () => {
+      const issues = [
+        createMockIssue({
+          key: "hotspot-1",
+          type: "SECURITY_HOTSPOT",
+          status: "TO_REVIEW",
+          severity: undefined,
+          impacts: [impact("SECURITY", "HIGH")],
+        }),
+        createMockIssue({
+          key: "hotspot-2",
+          type: "SECURITY_HOTSPOT",
+          status: "TO_REVIEW",
+          severity: undefined,
+          impacts: [impact("SECURITY", "LOW")],
+        }),
+        createMockIssue({ key: "issue-1", type: "VULNERABILITY" }),
+      ];
+      const stats = calculateStats(createMockResponse(issues));
+
+      expect(stats.totalIssues).toBe(3);
+      expect(stats.hotspots).toBe(2);
+      // Hotspots count as SECURITY findings alongside the vulnerability.
+      expect(stats.bySoftwareQuality.SECURITY).toBe(3);
+      expect(stats.bySeverity.HIGH).toBe(1);
+      expect(stats.bySeverity.LOW).toBe(1);
+
+      mockSetOutput.mockClear();
+      setStatsOutputs(stats);
+      expect(mockSetOutput).toHaveBeenCalledWith("hotspots-count", 2);
+      expect(mockSetOutput).toHaveBeenCalledWith("security-count", 3);
+    });
+
     it("tracks filtered count", () => {
       const stats = calculateStats(createMockResponse(), 5);
 
@@ -291,6 +324,7 @@ describe("stats", () => {
           SECURITY: 2,
           MAINTAINABILITY: 5,
         },
+        hotspots: 0,
         filtered: 0,
       };
 
@@ -314,6 +348,7 @@ describe("stats", () => {
           SECURITY: 0,
           MAINTAINABILITY: 5,
         },
+        hotspots: 0,
         filtered: 3,
       };
 
@@ -333,6 +368,7 @@ describe("stats", () => {
           SECURITY: 0,
           MAINTAINABILITY: 1,
         },
+        hotspots: 0,
         filtered: 0,
       };
 
@@ -354,6 +390,7 @@ describe("stats", () => {
       components: 3,
       bySeverity: { BLOCKER: 1, HIGH: 2, MEDIUM: 3, LOW: 1, INFO: 0 },
       bySoftwareQuality: { RELIABILITY: 4, SECURITY: 2, MAINTAINABILITY: 3 },
+      hotspots: 1,
       filtered: 0,
     };
 
@@ -367,6 +404,7 @@ describe("stats", () => {
       expect(mockSetOutput).toHaveBeenCalledWith("issues-count", 7);
       expect(mockSetOutput).toHaveBeenCalledWith("rules-count", 4);
       expect(mockSetOutput).toHaveBeenCalledWith("components-count", 3);
+      expect(mockSetOutput).toHaveBeenCalledWith("hotspots-count", 1);
       expect(mockSetOutput).toHaveBeenCalledWith("blocker-count", 1);
       expect(mockSetOutput).toHaveBeenCalledWith("high-count", 2);
       expect(mockSetOutput).toHaveBeenCalledWith("medium-count", 3);
@@ -375,7 +413,7 @@ describe("stats", () => {
       expect(mockSetOutput).toHaveBeenCalledWith("reliability-count", 4);
       expect(mockSetOutput).toHaveBeenCalledWith("security-count", 2);
       expect(mockSetOutput).toHaveBeenCalledWith("maintainability-count", 3);
-      expect(mockSetOutput).toHaveBeenCalledTimes(11);
+      expect(mockSetOutput).toHaveBeenCalledTimes(12);
     });
 
     it("does not emit the legacy severity or type outputs", () => {

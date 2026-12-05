@@ -45,6 +45,7 @@ function baseConfig(overrides: Partial<ActionConfig> = {}): ActionConfig {
     processingDelay: 0,
     minSeverity: "INFO",
     includeResolved: false,
+    includeHotspots: false,
     prComment: false,
     skipPreflight: true,
     pinToAnalysis: true,
