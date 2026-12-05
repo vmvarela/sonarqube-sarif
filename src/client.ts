@@ -889,6 +889,9 @@ export class SonarQubeClient {
                 ),
                 severity: rule.severity,
                 type: rule.type,
+                impacts: rule.impacts,
+                cleanCodeAttribute: rule.cleanCodeAttribute,
+                cleanCodeAttributeCategory: rule.cleanCodeAttributeCategory,
               });
               this._rulesFetchedSuccess++;
             }
