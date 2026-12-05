@@ -109,6 +109,9 @@ describe("SonarQubeClient", () => {
     effort?: string;
     debt?: string;
     flows?: unknown[];
+    impacts?: Array<{ softwareQuality: string; severity: string }>;
+    cleanCodeAttribute?: string;
+    cleanCodeAttributeCategory?: string;
     textRange?: {
       startLine: number;
       endLine: number;
@@ -132,6 +135,9 @@ describe("SonarQubeClient", () => {
     langName?: string;
     severity?: string;
     type?: string;
+    impacts?: Array<{ softwareQuality: string; severity: string }>;
+    cleanCodeAttribute?: string;
+    cleanCodeAttributeCategory?: string;
   };
 
   const makeIssue = (
@@ -374,6 +380,41 @@ describe("SonarQubeClient", () => {
       expect(axiosMocks.get).toHaveBeenCalledTimes(2);
     });
 
+    it("preserves impacts and clean code fields on issues", async () => {
+      axiosMocks.get.mockResolvedValueOnce(makeCountResponse(1));
+
+      axiosMocks.get.mockResolvedValueOnce({
+        data: {
+          paging: { total: 1 },
+          issues: [
+            {
+              ...makeIssue("impact-1", {
+                impacts: [
+                  { softwareQuality: "SECURITY", severity: "HIGH" },
+                  { softwareQuality: "MAINTAINABILITY", severity: "LOW" },
+                ],
+                cleanCodeAttribute: "CLEAR",
+                cleanCodeAttributeCategory: "CLEAR",
+              }),
+            },
+          ],
+          components: [makeComponent()],
+          rules: [makeRule()],
+        },
+      });
+
+      const client = new SonarQubeClient(mockConfig);
+      const result = await client.fetchAllIssues();
+
+      expect(result.issues).toHaveLength(1);
+      expect(result.issues[0].impacts).toEqual([
+        { softwareQuality: "SECURITY", severity: "HIGH" },
+        { softwareQuality: "MAINTAINABILITY", severity: "LOW" },
+      ]);
+      expect(result.issues[0].cleanCodeAttribute).toBe("CLEAR");
+      expect(result.issues[0].cleanCodeAttributeCategory).toBe("CLEAR");
+    });
+
     it("handles empty response", async () => {
       axiosMocks.get.mockResolvedValueOnce(makeCountResponse(0));
 
@@ -503,6 +544,11 @@ describe("SonarQubeClient", () => {
             lang: "ts",
             severity: "MAJOR",
             type: "BUG",
+            impacts: [
+              { softwareQuality: "MAINTAINABILITY", severity: "MEDIUM" },
+            ],
+            cleanCodeAttribute: "TRUSTWORTHY",
+            cleanCodeAttributeCategory: "RELIABLE",
             descriptionSections: {
               descriptionSections: [
                 { key: "root_cause", content: "Because it is missing" },
@@ -521,6 +567,11 @@ describe("SonarQubeClient", () => {
       expect(result.rules[0].descriptionSections).toEqual([
         { key: "root_cause", content: "Because it is missing" },
       ]);
+      expect(result.rules[0].impacts).toEqual([
+        { softwareQuality: "MAINTAINABILITY", severity: "MEDIUM" },
+      ]);
+      expect(result.rules[0].cleanCodeAttribute).toBe("TRUSTWORTHY");
+      expect(result.rules[0].cleanCodeAttributeCategory).toBe("RELIABLE");
       expect(core.warning).not.toHaveBeenCalled();
       expect(axiosMocks.get).toHaveBeenCalledTimes(3);
     });

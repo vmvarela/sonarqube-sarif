@@ -2,6 +2,15 @@
  * SonarQube API types based on /api/issues/search endpoint
  */
 
+export type SoftwareQuality = "MAINTAINABILITY" | "RELIABILITY" | "SECURITY";
+
+export type ImpactSeverity = "INFO" | "LOW" | "MEDIUM" | "HIGH" | "BLOCKER";
+
+export interface SonarQubeImpact {
+  softwareQuality: SoftwareQuality;
+  severity: ImpactSeverity;
+}
+
 export interface SonarQubeIssue {
   key: string;
   rule: string;
@@ -37,6 +46,9 @@ export interface SonarQubeIssue {
   creationDate?: string;
   updateDate?: string;
   type: "BUG" | "VULNERABILITY" | "CODE_SMELL" | "SECURITY_HOTSPOT";
+  impacts?: SonarQubeImpact[];
+  cleanCodeAttribute?: string;
+  cleanCodeAttributeCategory?: string;
 }
 
 export interface RuleDescriptionSection {
@@ -58,6 +70,9 @@ export interface SonarQubeRule {
     | { descriptionSections: RuleDescriptionSection[] };
   severity?: string;
   type?: string;
+  impacts?: SonarQubeImpact[];
+  cleanCodeAttribute?: string;
+  cleanCodeAttributeCategory?: string;
 }
 
 export interface SonarQubeComponent {
