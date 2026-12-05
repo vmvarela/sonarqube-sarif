@@ -54,6 +54,10 @@ export interface SarifResult {
     [key: string]: string;
   };
   codeFlows?: SarifCodeFlow[];
+  properties?: {
+    "security-severity"?: string;
+    [key: string]: unknown;
+  };
 }
 
 export interface SarifMessage {

@@ -110,7 +110,6 @@ vi.mock("../src/pin", async (importOriginal) => {
   };
 });
 
-const mockCreateCheck = vi.fn();
 vi.mock("../src/github-checks", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/github-checks")>();
   return {
@@ -197,16 +196,16 @@ describe("main — fail-on-severity (issue #11)", () => {
     mockParseConfig.mockReturnValue({
       ...baseConfig,
       githubToken: undefined, // no token → createCheckRun returns early
-      failOnSeverity: "MAJOR",
+      failOnSeverity: "MEDIUM",
     });
     mockFetchAllIssues.mockResolvedValue(responseWithCritical);
 
     const { run } = await import("../src/main");
     await run();
 
-    // The real shouldFailCheck() sees CRITICAL >= MAJOR → true → setFailed
+    // The real shouldFailCheck() sees legacy CRITICAL → HIGH >= MEDIUM → true → setFailed
     expect(mockSetFailed).toHaveBeenCalledWith(
-      expect.stringContaining("MAJOR severity"),
+      expect.stringContaining("MEDIUM severity"),
     );
     // Success banner must NOT be printed when action fails
     expect(mockInfo).not.toHaveBeenCalledWith(
@@ -218,7 +217,7 @@ describe("main — fail-on-severity (issue #11)", () => {
     mockParseConfig.mockReturnValue({
       ...baseConfig,
       githubToken: "gh-token",
-      failOnSeverity: "MAJOR",
+      failOnSeverity: "MEDIUM",
     });
     mockFetchAllIssues.mockResolvedValue(responseWithCritical);
 
@@ -235,7 +234,7 @@ describe("main — fail-on-severity (issue #11)", () => {
       expect.stringContaining("Failed to create check run"),
     );
     expect(mockSetFailed).toHaveBeenCalledWith(
-      expect.stringContaining("MAJOR severity"),
+      expect.stringContaining("MEDIUM severity"),
     );
     expect(mockInfo).not.toHaveBeenCalledWith(
       expect.stringContaining("SARIF file created successfully"),
@@ -245,14 +244,14 @@ describe("main — fail-on-severity (issue #11)", () => {
   it("(c) does not fail the action when no issues exceed the severity threshold", async () => {
     mockParseConfig.mockReturnValue({
       ...baseConfig,
-      failOnSeverity: "BLOCKER", // threshold above CRITICAL
+      failOnSeverity: "BLOCKER", // threshold above HIGH
     });
     mockFetchAllIssues.mockResolvedValue(responseWithCritical);
 
     const { run } = await import("../src/main");
     await run();
 
-    // CRITICAL < BLOCKER → shouldFailCheck returns false → no setFailed
+    // legacy CRITICAL → HIGH < BLOCKER → shouldFailCheck returns false → no setFailed
     expect(mockSetFailed).not.toHaveBeenCalled();
     expect(mockInfo).toHaveBeenCalledWith(
       expect.stringContaining("SARIF file created successfully"),
@@ -450,7 +449,7 @@ describe("main — pin-to-analysis (issue #79)", () => {
   it("still exports when min-severity filters a complete fetch", async () => {
     mockParseConfig.mockReturnValue({
       ...pinnedConfig(),
-      minSeverity: "MAJOR",
+      minSeverity: "MEDIUM",
     });
     mockReadReportTask.mockReturnValue({ ceTaskId: "task-1" });
     mockResolvePinnedAnalysis.mockResolvedValue({

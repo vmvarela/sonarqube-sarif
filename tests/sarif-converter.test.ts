@@ -1,6 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { SarifConverter } from "../src/sarif-converter";
-import { SonarQubeSearchResponse, SonarQubeIssue } from "../src/sonarqube-types";
+import {
+  SonarQubeSearchResponse,
+  SonarQubeIssue,
+  ImpactSeverity,
+} from "../src/sonarqube-types";
 
 const SONAR_URL = "https://sonarqube.example.com";
 
@@ -291,28 +295,61 @@ describe("SarifConverter", () => {
 
   describe("severity mapping", () => {
     it.each<[Severity, IssueType, string]>([
-      ["BLOCKER", "VULNERABILITY", "error"],
-      ["CRITICAL", "VULNERABILITY", "error"],
-      ["MAJOR", "VULNERABILITY", "warning"],
-      ["MINOR", "VULNERABILITY", "warning"],
       ["BLOCKER", "CODE_SMELL", "error"],
       ["CRITICAL", "CODE_SMELL", "error"],
       ["MAJOR", "CODE_SMELL", "warning"],
       ["MINOR", "CODE_SMELL", "note"],
       ["INFO", "CODE_SMELL", "note"],
-    ])("maps %s/%s to %s", (severity, type, expectedLevel) => {
+      ["BLOCKER", "VULNERABILITY", "error"],
+      ["CRITICAL", "VULNERABILITY", "error"],
+      ["MAJOR", "VULNERABILITY", "warning"],
+      ["MINOR", "VULNERABILITY", "note"],
+    ])(
+      "maps legacy %s/%s to %s when there are no impacts",
+      (severity, type, expectedLevel) => {
+        const converter = new SarifConverter(SONAR_URL);
+        const data = createMockResponse({
+          issues: [
+            {
+              key: "test",
+              rule: "test:rule",
+              severity,
+              component: "project:file.js",
+              project: "project",
+              message: "Test",
+              status: "OPEN",
+              type,
+            },
+          ],
+          components: [],
+          rules: [{ key: "test:rule", name: "Test", status: "READY" }],
+        });
+
+        const result = converter.convert(data);
+        expect(result.runs[0].results[0].level).toBe(expectedLevel);
+      },
+    );
+
+    it.each<[ImpactSeverity, string]>([
+      ["BLOCKER", "error"],
+      ["HIGH", "error"],
+      ["MEDIUM", "warning"],
+      ["LOW", "note"],
+      ["INFO", "note"],
+    ])("maps a single %s impact to %s", (impactSeverity, expectedLevel) => {
       const converter = new SarifConverter(SONAR_URL);
       const data = createMockResponse({
         issues: [
           {
             key: "test",
             rule: "test:rule",
-            severity,
+            severity: "MINOR",
             component: "project:file.js",
             project: "project",
             message: "Test",
             status: "OPEN",
-            type,
+            type: "CODE_SMELL",
+            impacts: [{ softwareQuality: "RELIABILITY", severity: impactSeverity }],
           },
         ],
         components: [],
@@ -321,6 +358,86 @@ describe("SarifConverter", () => {
 
       const result = converter.convert(data);
       expect(result.runs[0].results[0].level).toBe(expectedLevel);
+    });
+
+    it("uses the highest impact for the level and SECURITY for security-severity", () => {
+      const converter = new SarifConverter(SONAR_URL);
+      const data = createMockResponse({
+        issues: [
+          {
+            key: "test",
+            rule: "test:rule",
+            severity: "INFO",
+            component: "project:file.js",
+            project: "project",
+            message: "Test",
+            status: "OPEN",
+            type: "CODE_SMELL",
+            impacts: [
+              { softwareQuality: "MAINTAINABILITY", severity: "BLOCKER" },
+              { softwareQuality: "SECURITY", severity: "LOW" },
+            ],
+          },
+        ],
+        components: [],
+        rules: [{ key: "test:rule", name: "Test", status: "READY" }],
+      });
+
+      const result = converter.convert(data);
+      const issue = result.runs[0].results[0];
+      expect(issue.level).toBe("error");
+      expect(issue.properties?.["security-severity"]).toBe("3.9");
+    });
+
+    it("prefers impacts over the legacy severity", () => {
+      const converter = new SarifConverter(SONAR_URL);
+      const data = createMockResponse({
+        issues: [
+          {
+            key: "test",
+            rule: "test:rule",
+            severity: "CRITICAL",
+            component: "project:file.js",
+            project: "project",
+            message: "Test",
+            status: "OPEN",
+            type: "VULNERABILITY",
+            impacts: [{ softwareQuality: "SECURITY", severity: "LOW" }],
+          },
+        ],
+        components: [],
+        rules: [{ key: "test:rule", name: "Test", status: "READY" }],
+      });
+
+      const result = converter.convert(data);
+      const issue = result.runs[0].results[0];
+      expect(issue.level).toBe("note");
+      expect(issue.properties?.["security-severity"]).toBe("3.9");
+    });
+
+    it("emits no security-severity for issues without impacts", () => {
+      const converter = new SarifConverter(SONAR_URL);
+      const data = createMockResponse({
+        issues: [
+          {
+            key: "test",
+            rule: "test:rule",
+            severity: "CRITICAL",
+            component: "project:file.js",
+            project: "project",
+            message: "Test",
+            status: "OPEN",
+            type: "VULNERABILITY",
+          },
+        ],
+        components: [],
+        rules: [{ key: "test:rule", name: "Test", status: "READY" }],
+      });
+
+      const result = converter.convert(data);
+      const issue = result.runs[0].results[0];
+      expect(issue.level).toBe("error");
+      expect(issue.properties).toBeUndefined();
     });
   });
 
@@ -396,6 +513,110 @@ describe("SarifConverter", () => {
       expect(result.runs[0].tool.driver.rules?.[0].properties?.tags).toContain(
         "js",
       );
+    });
+
+    it("adds security-severity from the SECURITY rule impact", () => {
+      const converter = new SarifConverter(SONAR_URL);
+      const data = createMockResponse({
+        issues: [],
+        components: [],
+        rules: [
+          {
+            key: "js:S1234",
+            name: "Security Rule",
+            status: "READY",
+            impacts: [{ softwareQuality: "SECURITY", severity: "HIGH" }],
+          },
+        ],
+      });
+
+      const result = converter.convert(data);
+
+      expect(
+        result.runs[0].tool.driver.rules?.[0].properties?.["security-severity"],
+      ).toBe("8.9");
+    });
+
+    it("omits security-severity when a rule has no SECURITY impact", () => {
+      const converter = new SarifConverter(SONAR_URL);
+      const data = createMockResponse({
+        issues: [],
+        components: [],
+        rules: [
+          {
+            key: "js:S1234",
+            name: "Reliability Rule",
+            status: "READY",
+            impacts: [{ softwareQuality: "RELIABILITY", severity: "BLOCKER" }],
+          },
+        ],
+      });
+
+      const result = converter.convert(data);
+      const rule = result.runs[0].tool.driver.rules?.[0];
+
+      expect(rule?.properties?.["security-severity"]).toBeUndefined();
+      expect(rule?.defaultConfiguration?.level).toBe("error");
+    });
+
+    it("tags rules with impact qualities, clean code category and language", () => {
+      const converter = new SarifConverter(SONAR_URL);
+      const data = createMockResponse({
+        issues: [],
+        components: [],
+        rules: [
+          {
+            key: "js:S1234",
+            name: "JS Rule",
+            status: "READY",
+            lang: "js",
+            cleanCodeAttributeCategory: "CONVENTIONAL",
+            impacts: [
+              { softwareQuality: "RELIABILITY", severity: "MEDIUM" },
+              { softwareQuality: "SECURITY", severity: "HIGH" },
+            ],
+          },
+        ],
+      });
+
+      const result = converter.convert(data);
+      const tags = result.runs[0].tool.driver.rules?.[0].properties?.tags;
+
+      expect(tags).toContain("reliability");
+      expect(tags).toContain("security");
+      expect(tags).toContain("conventional");
+      expect(tags).toContain("js");
+      expect(tags).not.toContain("code_smell");
+    });
+
+    it("defaults rule configuration from the legacy severity when impacts are absent", () => {
+      const converter = new SarifConverter(SONAR_URL);
+      const data = createMockResponse({
+        issues: [],
+        components: [],
+        rules: [
+          {
+            key: "js:S1234",
+            name: "Legacy Rule",
+            status: "READY",
+            type: "CODE_SMELL",
+            severity: "MAJOR",
+          },
+          {
+            key: "js:S5678",
+            name: "Legacy Security Rule",
+            status: "READY",
+            type: "VULNERABILITY",
+            severity: "MINOR",
+          },
+        ],
+      });
+
+      const result = converter.convert(data);
+      const rules = result.runs[0].tool.driver.rules ?? [];
+
+      expect(rules[0].defaultConfiguration?.level).toBe("warning");
+      expect(rules[1].defaultConfiguration?.level).toBe("note");
     });
 
     it("joins description sections when html and md descriptions are absent", () => {

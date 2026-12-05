@@ -40,7 +40,7 @@ inputs:
     required: false
     default: "0"
   min-severity:
-    description: "Minimum severity to include (INFO, MINOR, MAJOR, CRITICAL, BLOCKER)"
+    description: "Minimum severity to include (INFO, LOW, MEDIUM, HIGH, BLOCKER; legacy aliases CRITICAL, MAJOR, MINOR are accepted)"
     required: false
     default: "INFO"
   include-resolved:
@@ -52,7 +52,7 @@ inputs:
     required: false
     default: "true"
   fail-on-severity:
-    description: "Fail the check if issues at or above this severity exist (INFO, MINOR, MAJOR, CRITICAL, BLOCKER). Omit to never fail."
+    description: "Fail the check if issues at or above this severity exist (INFO, LOW, MEDIUM, HIGH, BLOCKER; legacy aliases CRITICAL, MAJOR, MINOR are accepted). Omit to never fail."
     required: false
   github-token:
     description: "GitHub token for PR comments and check runs (defaults to github.token)"
@@ -82,21 +82,21 @@ outputs:
   components-count:
     description: "Number of affected components/files"
   blocker-count:
-    description: "Number of BLOCKER severity issues"
-  critical-count:
-    description: "Number of CRITICAL severity issues"
-  major-count:
-    description: "Number of MAJOR severity issues"
-  minor-count:
-    description: "Number of MINOR severity issues"
+    description: "Number of BLOCKER severity issues (highest impact severity per issue)"
+  high-count:
+    description: "Number of HIGH severity issues"
+  medium-count:
+    description: "Number of MEDIUM severity issues"
+  low-count:
+    description: "Number of LOW severity issues"
   info-count:
     description: "Number of INFO severity issues"
-  bugs-count:
-    description: "Number of BUG type issues"
-  vulnerabilities-count:
-    description: "Number of VULNERABILITY type issues"
-  code-smells-count:
-    description: "Number of CODE_SMELL type issues"
+  reliability-count:
+    description: "Number of issues impacting the RELIABILITY software quality"
+  security-count:
+    description: "Number of issues impacting the SECURITY software quality"
+  maintainability-count:
+    description: "Number of issues impacting the MAINTAINABILITY software quality"
   api-request-count:
     description: "Total HTTP requests made to SonarQube API"
   api-error-count:

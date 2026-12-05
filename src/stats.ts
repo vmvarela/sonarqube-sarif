@@ -3,15 +3,24 @@
  */
 
 import * as coreModule from "@actions/core";
-import { SonarQubeSearchResponse, SonarQubeIssue } from "./sonarqube-types";
-import { SeverityLevel, SEVERITY_ORDER } from "./config";
+import {
+  SonarQubeSearchResponse,
+  SonarQubeIssue,
+  SoftwareQuality,
+} from "./sonarqube-types";
+import {
+  ImpactSeverityLevel,
+  IMPACT_SEVERITY_ORDER,
+  maxImpactSeverity,
+  softwareQualities,
+} from "./config";
 
 export interface ConversionStats {
   totalIssues: number;
   uniqueRules: number;
   components: number;
-  bySeverity: Record<string, number>;
-  byType: Record<string, number>;
+  bySeverity: Record<ImpactSeverityLevel, number>;
+  bySoftwareQuality: Record<SoftwareQuality, number>;
   filtered: number;
 }
 
@@ -39,27 +48,25 @@ export function calculateStats(
   data: SonarQubeSearchResponse,
   filtered: number = 0,
 ): ConversionStats {
-  const bySeverity: Record<string, number> = {
+  const bySeverity: Record<ImpactSeverityLevel, number> = {
     BLOCKER: 0,
-    CRITICAL: 0,
-    MAJOR: 0,
-    MINOR: 0,
+    HIGH: 0,
+    MEDIUM: 0,
+    LOW: 0,
     INFO: 0,
   };
 
-  const byType: Record<string, number> = {
-    BUG: 0,
-    VULNERABILITY: 0,
-    CODE_SMELL: 0,
-    SECURITY_HOTSPOT: 0,
+  const bySoftwareQuality: Record<SoftwareQuality, number> = {
+    RELIABILITY: 0,
+    SECURITY: 0,
+    MAINTAINABILITY: 0,
   };
 
   for (const issue of data.issues) {
-    if (issue.severity && bySeverity[issue.severity] !== undefined) {
-      bySeverity[issue.severity]++;
-    }
-    if (issue.type && byType[issue.type] !== undefined) {
-      byType[issue.type]++;
+    bySeverity[maxImpactSeverity(issue.impacts, issue.severity)]++;
+    // An issue counts toward every quality it impacts.
+    for (const quality of softwareQualities(issue.impacts, issue.type)) {
+      bySoftwareQuality[quality]++;
     }
   }
 
@@ -68,7 +75,7 @@ export function calculateStats(
     uniqueRules: data.rules.length,
     components: data.components.length,
     bySeverity,
-    byType,
+    bySoftwareQuality,
     filtered,
   };
 }
@@ -78,13 +85,14 @@ export function calculateStats(
  */
 export function filterBySeverity(
   issues: SonarQubeIssue[],
-  minSeverity: SeverityLevel,
+  minSeverity: ImpactSeverityLevel,
 ): { filtered: SonarQubeIssue[]; removedCount: number } {
-  const minLevel = SEVERITY_ORDER[minSeverity];
-  const filtered = issues.filter((issue) => {
-    const issueLevel = SEVERITY_ORDER[issue.severity as SeverityLevel] ?? 0;
-    return issueLevel >= minLevel;
-  });
+  const minLevel = IMPACT_SEVERITY_ORDER[minSeverity];
+  const filtered = issues.filter(
+    (issue) =>
+      IMPACT_SEVERITY_ORDER[maxImpactSeverity(issue.impacts, issue.severity)] >=
+      minLevel,
+  );
 
   return {
     filtered,
@@ -115,13 +123,13 @@ export function formatStatsForLog(stats: ConversionStats): string[] {
     lines.push(`By severity: ${severities}`);
   }
 
-  const types = Object.entries(stats.byType)
+  const qualities = Object.entries(stats.bySoftwareQuality)
     .filter(([_, count]) => count > 0)
-    .map(([type, count]) => `${type}: ${count}`)
+    .map(([quality, count]) => `${quality}: ${count}`)
     .join(", ");
 
-  if (types) {
-    lines.push(`By type: ${types}`);
+  if (qualities) {
+    lines.push(`By quality: ${qualities}`);
   }
 
   return lines;
@@ -140,15 +148,18 @@ export function setStatsOutputs(stats: ConversionStats): void {
 
   // Individual severity counts
   core.setOutput("blocker-count", stats.bySeverity.BLOCKER ?? 0);
-  core.setOutput("critical-count", stats.bySeverity.CRITICAL ?? 0);
-  core.setOutput("major-count", stats.bySeverity.MAJOR ?? 0);
-  core.setOutput("minor-count", stats.bySeverity.MINOR ?? 0);
+  core.setOutput("high-count", stats.bySeverity.HIGH ?? 0);
+  core.setOutput("medium-count", stats.bySeverity.MEDIUM ?? 0);
+  core.setOutput("low-count", stats.bySeverity.LOW ?? 0);
   core.setOutput("info-count", stats.bySeverity.INFO ?? 0);
 
-  // Individual type counts
-  core.setOutput("bugs-count", stats.byType.BUG ?? 0);
-  core.setOutput("vulnerabilities-count", stats.byType.VULNERABILITY ?? 0);
-  core.setOutput("code-smells-count", stats.byType.CODE_SMELL ?? 0);
+  // Individual software quality counts
+  core.setOutput("reliability-count", stats.bySoftwareQuality.RELIABILITY ?? 0);
+  core.setOutput("security-count", stats.bySoftwareQuality.SECURITY ?? 0);
+  core.setOutput(
+    "maintainability-count",
+    stats.bySoftwareQuality.MAINTAINABILITY ?? 0,
+  );
 }
 
 /**

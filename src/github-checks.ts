@@ -5,20 +5,26 @@
 
 import * as core from "@actions/core";
 import { context, getOctokit } from "@actions/github";
-import { ActionConfig, SeverityLevel, SEVERITY_ORDER } from "./config";
+import {
+  ActionConfig,
+  ImpactSeverityLevel,
+  IMPACT_SEVERITY_ORDER,
+  maxImpactSeverity,
+  softwareQualities,
+} from "./config";
 import { ConversionStats } from "./stats";
 import { SonarQubeIssue, SonarQubeComponent } from "./sonarqube-types";
 
 // GitHub limits annotations to 50 per check run
 const MAX_ANNOTATIONS = 50;
 
-// Map SonarQube severity to GitHub annotation level
+// Map impact severity to GitHub annotation level
 type AnnotationLevel = "failure" | "warning" | "notice";
-const ANNOTATION_LEVEL: Record<string, AnnotationLevel> = {
+const ANNOTATION_LEVEL: Record<ImpactSeverityLevel, AnnotationLevel> = {
   BLOCKER: "failure",
-  CRITICAL: "failure",
-  MAJOR: "warning",
-  MINOR: "notice",
+  HIGH: "failure",
+  MEDIUM: "warning",
+  LOW: "notice",
   INFO: "notice",
 };
 
@@ -34,17 +40,20 @@ interface CheckRunParams {
  */
 export function shouldFailCheck(
   stats: ConversionStats,
-  failOnSeverity?: SeverityLevel,
+  failOnSeverity?: ImpactSeverityLevel,
 ): boolean {
   if (!failOnSeverity) {
     return false;
   }
 
-  const threshold = SEVERITY_ORDER[failOnSeverity];
+  const threshold = IMPACT_SEVERITY_ORDER[failOnSeverity];
 
   // Check if any severity at or above threshold has issues
   for (const [severity, count] of Object.entries(stats.bySeverity)) {
-    if (count > 0 && SEVERITY_ORDER[severity as SeverityLevel] >= threshold) {
+    if (
+      count > 0 &&
+      IMPACT_SEVERITY_ORDER[severity as ImpactSeverityLevel] >= threshold
+    ) {
       return true;
     }
   }
@@ -57,7 +66,7 @@ export function shouldFailCheck(
  */
 export function determineConclusion(
   stats: ConversionStats,
-  failOnSeverity?: SeverityLevel,
+  failOnSeverity?: ImpactSeverityLevel,
 ): "success" | "failure" | "neutral" {
   if (stats.totalIssues === 0) {
     return "success";
@@ -110,9 +119,11 @@ export function createAnnotations(
   }> = [];
 
   // Sort by severity (most severe first) to ensure important issues get annotated
-  const sortedIssues = [...issues].sort((a, b) => {
-    return SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity];
-  });
+  const sortedIssues = [...issues].sort(
+    (a, b) =>
+      IMPACT_SEVERITY_ORDER[maxImpactSeverity(b.impacts, b.severity)] -
+      IMPACT_SEVERITY_ORDER[maxImpactSeverity(a.impacts, a.severity)],
+  );
 
   for (const issue of sortedIssues) {
     if (annotations.length >= MAX_ANNOTATIONS) {
@@ -127,13 +138,19 @@ export function createAnnotations(
     const startLine = issue.textRange?.startLine ?? issue.line ?? 1;
     const endLine = issue.textRange?.endLine ?? startLine;
 
+    const severity = maxImpactSeverity(issue.impacts, issue.severity);
+    const qualities = softwareQualities(issue.impacts, issue.type);
+    const label = qualities.length
+      ? `${severity} ${qualities.join(",")}`
+      : severity;
+
     annotations.push({
       path,
       start_line: startLine,
       end_line: endLine,
-      annotation_level: ANNOTATION_LEVEL[issue.severity] ?? "notice",
+      annotation_level: ANNOTATION_LEVEL[severity],
       message: issue.message,
-      title: `[${issue.severity}] ${issue.rule}`,
+      title: `[${label}] ${issue.rule}`,
     });
   }
 
@@ -207,18 +224,18 @@ export function formatCheckSummary(
       }
     }
 
-    // Type breakdown
-    const typeEntries = Object.entries(stats.byType).filter(
+    // Software quality breakdown
+    const qualityEntries = Object.entries(stats.bySoftwareQuality).filter(
       ([_, count]) => count > 0,
     );
-    if (typeEntries.length > 0) {
+    if (qualityEntries.length > 0) {
       lines.push("");
-      lines.push("### By Type");
+      lines.push("### By Software Quality");
       lines.push("");
-      lines.push("| Type | Count |");
-      lines.push("|------|-------|");
-      for (const [type, count] of typeEntries) {
-        lines.push(`| ${type} | ${count} |`);
+      lines.push("| Quality | Count |");
+      lines.push("|---------|-------|");
+      for (const [quality, count] of qualityEntries) {
+        lines.push(`| ${quality} | ${count} |`);
       }
     }
   }

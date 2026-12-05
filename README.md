@@ -113,25 +113,25 @@ These are the knobs most teams end up using:
 
 ## Full input reference
 
-| Input                 | Default           | Notes                                                                                                                                |
-| --------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `sonar-host-url`      | —                 | Required. Must be `http://` or `https://`.                                                                                           |
-| `sonar-token`         | —                 | Required. Needs SonarQube Browse permission.                                                                                         |
-| `project-key`         | repo name         | Falls back to the GitHub repository name.                                                                                            |
-| `output-file`         | `sonarqube.sarif` | Directories are created if needed.                                                                                                   |
-| `branch`              | unset             | Pass explicitly when you need a branch-specific SonarQube query.                                                                     |
-| `wait-for-processing` | `true`            | Polls SonarQube until analysis completes or times out.                                                                               |
-| `max-wait-time`       | `300`             | Timeout, in seconds, for polling.                                                                                                    |
-| `polling-interval`    | `10`              | Interval, in seconds, between polling attempts.                                                                                      |
-| `processing-delay`    | `0`               | Fixed delay (seconds, max `600`) applied before fetching issues. Also runs before the polling loop when `wait-for-processing: true`. |
-| `min-severity`        | `INFO`            | One of `INFO`, `MINOR`, `MAJOR`, `CRITICAL`, `BLOCKER`.                                                                              |
-| `include-resolved`    | `false`           | Includes resolved issues in the fetched dataset.                                                                                     |
-| `pr-comment`          | auto              | Enabled automatically when running in a PR context; set explicitly to `true` or `false` to override.                                 |
-| `fail-on-severity`    | unset             | Fails the Check Run when issues at or above the threshold exist.                                                                     |
-| `github-token`        | `github.token`    | Used for Check Runs, PR comments, and PR file lookup.                                                                                |
-| `skip-preflight`      | `false`           | Skip startup checks (URL reachability, token, project key).                                                                          |
-| `pin-to-analysis`     | `false`           | Wait for this scan's exact task and verify it is still the latest analysis before exporting. See below.                              |
-| `report-task-path`    | —                 | Required when `pin-to-analysis: true`. No default; see below.                                                                        |
+| Input                 | Default           | Notes                                                                                                                                  |
+| --------------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `sonar-host-url`      | —                 | Required. Must be `http://` or `https://`.                                                                                             |
+| `sonar-token`         | —                 | Required. Needs SonarQube Browse permission.                                                                                           |
+| `project-key`         | repo name         | Falls back to the GitHub repository name.                                                                                              |
+| `output-file`         | `sonarqube.sarif` | Directories are created if needed.                                                                                                     |
+| `branch`              | unset             | Pass explicitly when you need a branch-specific SonarQube query.                                                                       |
+| `wait-for-processing` | `true`            | Polls SonarQube until analysis completes or times out.                                                                                 |
+| `max-wait-time`       | `300`             | Timeout, in seconds, for polling.                                                                                                      |
+| `polling-interval`    | `10`              | Interval, in seconds, between polling attempts.                                                                                        |
+| `processing-delay`    | `0`               | Fixed delay (seconds, max `600`) applied before fetching issues. Also runs before the polling loop when `wait-for-processing: true`.   |
+| `min-severity`        | `INFO`            | One of `INFO`, `LOW`, `MEDIUM`, `HIGH`, `BLOCKER`. Legacy names `MINOR`, `MAJOR`, `CRITICAL` are accepted as aliases.                  |
+| `include-resolved`    | `false`           | Includes resolved issues in the fetched dataset.                                                                                       |
+| `pr-comment`          | auto              | Enabled automatically when running in a PR context; set explicitly to `true` or `false` to override.                                   |
+| `fail-on-severity`    | unset             | Fails the Check Run when issues at or above the threshold exist (`INFO`, `LOW`, `MEDIUM`, `HIGH`, `BLOCKER`; legacy aliases accepted). |
+| `github-token`        | `github.token`    | Used for Check Runs, PR comments, and PR file lookup.                                                                                  |
+| `skip-preflight`      | `false`           | Skip startup checks (URL reachability, token, project key).                                                                            |
+| `pin-to-analysis`     | `false`           | Wait for this scan's exact task and verify it is still the latest analysis before exporting. See below.                                |
+| `report-task-path`    | —                 | Required when `pin-to-analysis: true`. No default; see below.                                                                          |
 
 ## Pinning the export to your own scan
 
@@ -184,8 +184,8 @@ Use a severity gate when you want review feedback for everything, but only fail 
   with:
     sonar-host-url: ${{ secrets.SONAR_HOST_URL }}
     sonar-token: ${{ secrets.SONAR_TOKEN }}
-    min-severity: MAJOR
-    fail-on-severity: CRITICAL
+    min-severity: MEDIUM
+    fail-on-severity: HIGH
 ```
 
 If your SonarQube token cannot query Compute Engine status, skip polling and wait a fixed amount of time instead.
@@ -233,20 +233,22 @@ For air-gapped setups or environments where the SonarQube host is not reachable 
 
 The action always emits the SARIF path plus counts you can reuse in later workflow steps.
 
-| Output                                                                            | Meaning                                                                                       |
-| --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `sarif-file`                                                                      | Path to the generated SARIF file                                                              |
-| `issues-count`                                                                    | Total issues after filtering                                                                  |
-| `rules-count`                                                                     | Unique rules represented in the result                                                        |
-| `components-count`                                                                | Files/components referenced by remaining issues                                               |
-| `blocker-count` / `critical-count` / `major-count` / `minor-count` / `info-count` | Severity counts                                                                               |
-| `bugs-count` / `vulnerabilities-count` / `code-smells-count`                      | Type counts                                                                                   |
-| `api-request-count` / `api-error-count` / `api-retry-count`                       | HTTP request metrics                                                                          |
-| `pages-fetched`                                                                   | Pagination pages retrieved from SonarQube                                                     |
-| `rule-fetch-success-rate`                                                         | Percentage of rule details successfully fetched                                               |
-| `sarif-file-size-bytes`                                                           | Size of the generated SARIF file in bytes                                                     |
-| `processing-time-ms`                                                              | Total action duration in milliseconds                                                         |
-| `export-status`                                                                   | `ok` after the SARIF is written; otherwise the pinned-mode rejection reason, when one applies |
+| Output                                                                       | Meaning                                                                                       |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `sarif-file`                                                                 | Path to the generated SARIF file                                                              |
+| `issues-count`                                                               | Total issues after filtering                                                                  |
+| `rules-count`                                                                | Unique rules represented in the result                                                        |
+| `components-count`                                                           | Files/components referenced by remaining issues                                               |
+| `blocker-count` / `high-count` / `medium-count` / `low-count` / `info-count` | Severity counts (highest impact severity per issue)                                           |
+| `reliability-count` / `security-count` / `maintainability-count`             | Software quality counts (an issue counts in each quality it impacts)                          |
+| `api-request-count` / `api-error-count` / `api-retry-count`                  | HTTP request metrics                                                                          |
+| `pages-fetched`                                                              | Pagination pages retrieved from SonarQube                                                     |
+| `rule-fetch-success-rate`                                                    | Percentage of rule details successfully fetched                                               |
+| `sarif-file-size-bytes`                                                      | Size of the generated SARIF file in bytes                                                     |
+| `processing-time-ms`                                                         | Total action duration in milliseconds                                                         |
+| `export-status`                                                              | `ok` after the SARIF is written; otherwise the pinned-mode rejection reason, when one applies |
+
+Severity comes from impacts: each issue is rated by its highest SonarQube impact (`INFO`, `LOW`, `MEDIUM`, `HIGH`, `BLOCKER`) and counted under every software quality it impacts, so the quality counts can add up to more than the issue count. In the SARIF output, `security-severity` is taken from the issue's `SECURITY` impact only, while the result level follows the highest impact. Issues without impacts fall back to the legacy `severity` and `type` fields, and the legacy severity names `CRITICAL`, `MAJOR` and `MINOR` are still accepted as input aliases.
 
 This is a typical follow-up step:
 
@@ -254,7 +256,7 @@ This is a typical follow-up step:
 - name: Show SonarQube counts
   run: |
     echo "Issues: ${{ steps.sarif.outputs.issues-count }}"
-    echo "Vulnerabilities: ${{ steps.sarif.outputs.vulnerabilities-count }}"
+    echo "Security: ${{ steps.sarif.outputs.security-count }}"
 ```
 
 ## Permissions
@@ -273,7 +275,7 @@ On the SonarQube side, **Browse** is required. **Execute Analysis** is needed fo
 ## Limitations
 
 - **PR filtering depends on changed-file lookup.** If GitHub file lookup fails, the action falls back to the full issue set.
-- **Check annotations are capped at 50.** That is a GitHub Check Run limit, not a project limit. Issues are sorted by severity before the cap is applied, so the most critical findings always survive.
+- **Check annotations are capped at 50.** That is a GitHub Check Run limit, not a project limit. Issues are sorted by severity before the cap is applied, so the most severe findings always survive.
 - **The action does not evaluate SonarQube Quality Gates.** `fail-on-severity` is a separate, issue-based gate.
 - **Community Edition has no branch or PR analysis.** On CE, SonarQube analyzes the project as a whole; this action filters the result to changed files as a best-effort approximation.
 - **Security Hotspots are exported only as issues.** The deprecated `/api/hotspots/search` endpoint is not queried; on SonarQube Server 2026.4+ hotspots are raised as issues, and legacy hotspots must be migrated to issues to appear.
