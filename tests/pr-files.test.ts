@@ -179,6 +179,7 @@ describe("pr-files", () => {
       expect(filtered).toHaveLength(2);
       expect(filtered.map((i) => i.key)).toEqual(["issue-1", "issue-2"]);
       expect(excludedCount).toBe(2);
+      expect(core.warning).not.toHaveBeenCalled();
     });
 
     it("returns all issues when changedFiles is empty", () => {
@@ -190,9 +191,10 @@ describe("pr-files", () => {
 
       expect(filtered).toHaveLength(4);
       expect(excludedCount).toBe(0);
+      expect(core.warning).not.toHaveBeenCalled();
     });
 
-    it("excludes issues with unknown component paths", () => {
+    it("retains issues with unknown component paths and warns", () => {
       const issuesWithUnknown: SonarQubeIssue[] = [
         ...mockIssues,
         {
@@ -208,17 +210,38 @@ describe("pr-files", () => {
         },
       ];
 
-      const changedFiles = ["src/main.ts", "unknown/file.ts"];
+      const changedFiles = ["src/main.ts"];
+      issuesWithUnknown.push({
+        ...mockIssues[0],
+        key: "issue-without-path",
+        component: "project:module",
+      });
 
-      const { filtered } = filterIssuesByChangedFiles(
+      const { filtered, excludedCount } = filterIssuesByChangedFiles(
         issuesWithUnknown,
-        mockComponents,
+        [
+          ...mockComponents,
+          { key: "project:module", qualifier: "FIL", name: "module" },
+        ],
         changedFiles,
       );
 
-      // Only main.ts issue should be included (unknown component has no path mapping)
-      expect(filtered).toHaveLength(1);
-      expect(filtered[0].key).toBe("issue-1");
+      expect(filtered.map((issue) => issue.key)).toEqual([
+        "issue-1",
+        "issue-unknown",
+        "issue-without-path",
+      ]);
+      expect(excludedCount).toBe(3);
+      expect(core.warning).toHaveBeenCalledExactlyOnceWith(
+        "Retained 2 issues with unknown component paths; cannot determine whether they belong to changed files.",
+      );
+      expect(core.debug).toHaveBeenCalledTimes(2);
+      expect(core.debug).toHaveBeenCalledWith(
+        expect.stringContaining("issue-unknown"),
+      );
+      expect(core.debug).toHaveBeenCalledWith(
+        expect.stringContaining("issue-without-path"),
+      );
     });
 
     it("handles case where no issues match changed files", () => {

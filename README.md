@@ -74,7 +74,7 @@ jobs:
 
 - On any run, the action fetches SonarQube issues, converts them to SARIF, writes the file, and exposes counts as outputs.
 - If a GitHub token is available, it also creates a Check Run with up to 50 annotations.
-- In PR context, it filters issues to changed files and can upsert a summary PR comment.
+- In PR context, it filters issues to changed files and can upsert a summary PR comment. Issues with unknown component paths are retained with a warning instead of silently excluded.
 - On push to the default branch, you usually upload the SARIF file so GitHub Security reflects the branch that matters.
 
 That split is deliberate. PRs need review feedback; the Security tab needs a stable view of the default branch.

@@ -92,21 +92,31 @@ export function filterIssuesByChangedFiles(
 
   const componentPathMap = buildComponentPathMap(components);
   const changedFilesSet = new Set(changedFiles);
+  let unknownPathCount = 0;
 
   const filtered = issues.filter((issue) => {
     const path = componentPathMap.get(issue.component);
     if (!path) {
-      // Unknown path - exclude to be safe
-      return false;
+      unknownPathCount++;
+      core.debug(
+        `Retaining issue ${issue.key}: unknown component path (${issue.component})`,
+      );
+      return true;
     }
     return changedFilesSet.has(path);
   });
 
   const excludedCount = issues.length - filtered.length;
 
+  if (unknownPathCount > 0) {
+    core.warning(
+      `Retained ${unknownPathCount} issues with unknown component paths; cannot determine whether they belong to changed files.`,
+    );
+  }
+
   if (excludedCount > 0) {
     core.info(
-      `Filtered to PR changes: ${filtered.length} issues in changed files (${excludedCount} excluded)`,
+      `Filtered to PR changes: ${filtered.length} issues retained (${excludedCount} excluded)`,
     );
   }
 
